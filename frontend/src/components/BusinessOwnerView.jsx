@@ -57,10 +57,69 @@ export default function BusinessOwnerView({
 
   if (!customer) {
     return (
-      <div className="flex flex-col items-center justify-center p-16 text-center min-h-[420px] bg-white rounded-2xl border border-slate-200/90 shadow-2xs">
-        <div className="w-10 h-10 border-3 border-slate-900 border-t-[#84CC16] rounded-full animate-spin mb-4" />
-        <h3 className="text-base font-bold text-slate-900">Connecting to your store...</h3>
-        <p className="text-xs text-slate-500 mt-1 font-mono">Syncing merchant workspace &amp; Meta Andromeda telemetry</p>
+      <div className="space-y-6 animate-pulse">
+        {/* Header Skeleton */}
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-2 border-b border-slate-200/60">
+          <div className="space-y-2">
+            <div className="h-7 w-48 bg-slate-200 rounded-lg" />
+            <div className="h-3.5 w-64 bg-slate-200/70 rounded" />
+          </div>
+          <div className="flex items-center gap-2">
+            <div className="h-9 w-32 bg-slate-200 rounded-xl" />
+            <div className="h-9 w-28 bg-slate-200 rounded-xl" />
+          </div>
+        </div>
+
+        {/* 4 Metric Cards Grid Skeleton */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+          {[1, 2, 3, 4].map((i) => (
+            <div key={i} className="bg-white p-5 rounded-2xl border border-slate-200/80 shadow-2xs space-y-3">
+              <div className="flex items-center justify-between">
+                <div className="h-3 w-20 bg-slate-200 rounded" />
+                <div className="w-7 h-7 rounded-lg bg-slate-100" />
+              </div>
+              <div className="h-8 w-32 bg-slate-200 rounded-lg" />
+              <div className="flex items-center gap-2 pt-1">
+                <div className="h-3.5 w-16 bg-slate-100 rounded" />
+                <div className="h-3.5 w-12 bg-slate-100 rounded" />
+              </div>
+            </div>
+          ))}
+        </div>
+
+        {/* Middle Row: 7-Day Performance Chart & Conversion Funnel */}
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+          <div className="lg:col-span-7 bg-white p-6 rounded-2xl border border-slate-200/80 shadow-2xs space-y-6">
+            <div className="flex items-center justify-between">
+              <div className="space-y-1.5">
+                <div className="h-4 w-36 bg-slate-200 rounded" />
+                <div className="h-3 w-56 bg-slate-100 rounded" />
+              </div>
+            </div>
+            <div className="h-52 flex items-end justify-between gap-3 pt-6 pb-2 border-b border-slate-100">
+              {[45, 75, 55, 90, 65, 80, 50].map((h, idx) => (
+                <div key={idx} className="flex-1 flex flex-col items-center gap-2">
+                  <div className="w-full max-w-[32px] rounded-t-lg bg-slate-200/80" style={{ height: `${h}%` }} />
+                  <div className="h-2.5 w-6 bg-slate-100 rounded" />
+                </div>
+              ))}
+            </div>
+          </div>
+
+          <div className="lg:col-span-5 bg-white p-6 rounded-2xl border border-slate-200/80 shadow-2xs space-y-4">
+            <div className="h-4 w-32 bg-slate-200 rounded" />
+            <div className="space-y-2.5 py-2">
+              {[
+                { w: 'w-full', h: 'h-11', bg: 'bg-slate-800/15' },
+                { w: 'w-5/6 mx-auto', h: 'h-11', bg: 'bg-sky-500/15' },
+                { w: 'w-4/6 mx-auto', h: 'h-11', bg: 'bg-teal-500/15' },
+                { w: 'w-3/6 mx-auto', h: 'h-11', bg: 'bg-emerald-500/20' },
+              ].map((tier, idx) => (
+                <div key={idx} className={`${tier.w} ${tier.h} ${tier.bg} rounded-xl`} />
+              ))}
+            </div>
+          </div>
+        </div>
       </div>
     );
   }

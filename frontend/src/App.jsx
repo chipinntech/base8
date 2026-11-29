@@ -25,6 +25,7 @@ import LoginPage from './components/LoginPage';
 import Base8Logo from './components/Base8Logo';
 import CampaignsView from './components/CampaignsView';
 import VerificationModal from './components/VerificationModal';
+import DashboardSkeleton from './components/DashboardSkeleton';
 
 function parseRoute() {
   const pathname = window.location.pathname || '/';
@@ -179,15 +180,9 @@ function MainApp() {
 
   // 4. Protected Dashboard Routes
   if (route.type === 'dashboard') {
-    // If auth state is still resolving, show clean loading state (Never bounce!)
+    // If auth state is still resolving, show clean skeleton state
     if (authLoading) {
-      return (
-        <div className="min-h-screen bg-[#07090C] text-white flex flex-col items-center justify-center p-6 font-sans">
-          <div className="w-12 h-12 border-3 border-[#84CC16] border-t-transparent rounded-full animate-spin mb-4" />
-          <div className="text-base font-black uppercase tracking-wider">Connecting to Store Workspace...</div>
-          <div className="text-xs text-slate-400 font-mono mt-1">Verifying authenticated session</div>
-        </div>
-      );
+      return <DashboardSkeleton />;
     }
 
     // If not authenticated, render login page smoothly
