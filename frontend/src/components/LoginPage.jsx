@@ -104,9 +104,6 @@ export default function LoginPage({ initialMode = 'login', onNavigate }) {
             className="cursor-pointer flex items-center gap-3 group"
           >
             <Base8Logo size={34} theme="dark" />
-            <span className="text-[10px] font-mono uppercase tracking-widest text-black bg-[#84CC16] px-2.5 py-0.5 rounded font-black border border-black shadow-xs transform -skew-x-6">
-              ENGINE v2.4
-            </span>
           </button>
 
           <button

@@ -101,9 +101,6 @@ export default function LandingPage({ isLoggedIn, onNavigate }) {
             className="cursor-pointer flex items-center gap-2.5 group"
           >
             <Base8Logo size={36} theme="light" />
-            <span className="hidden sm:inline-block text-[10px] font-mono uppercase tracking-widest text-black bg-[#84CC16] px-2 py-0.5 rounded font-black border border-black shadow-xs transform -skew-x-6">
-              ENGINE v2.4
-            </span>
           </button>
 
           <nav className="hidden md:flex items-center gap-8 text-xs uppercase tracking-widest font-black text-slate-700">
