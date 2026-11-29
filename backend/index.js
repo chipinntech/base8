@@ -19,8 +19,9 @@ const CLIENT_ORIGIN = process.env.CLIENT_ORIGIN || 'http://localhost:5173';
 app.use(securityHeaders);
 
 // 2. Strict CORS Configuration
+const configuredOrigins = CLIENT_ORIGIN ? CLIENT_ORIGIN.split(',').map((s) => s.trim()) : [];
 const allowedOrigins = [
-  CLIENT_ORIGIN,
+  ...configuredOrigins,
   'http://localhost:5173',
   'http://localhost:3000',
   'http://127.0.0.1:5173',
@@ -28,7 +29,12 @@ const allowedOrigins = [
 app.use(
   cors({
     origin: (origin, callback) => {
-      if (!origin || allowedOrigins.includes(origin) || process.env.NODE_ENV !== 'production') {
+      if (
+        !origin ||
+        allowedOrigins.includes(origin) ||
+        origin.endsWith('.vercel.app') ||
+        process.env.NODE_ENV !== 'production'
+      ) {
         callback(null, true);
       } else {
         callback(new Error('Blocked by CORS policy'));

@@ -1,3 +1,5 @@
+const API_BASE = (import.meta.env.VITE_API_URL || '').replace(/\/+$/, '');
+
 export async function apiFetch(path, options = {}) {
   let token = '';
   try {
@@ -9,8 +11,9 @@ export async function apiFetch(path, options = {}) {
   } catch {}
 
   const authHeaders = token ? { Authorization: `Bearer ${token}` } : {};
+  const url = path.startsWith('http') ? path : `${API_BASE}${path}`;
 
-  const res = await fetch(path, {
+  const res = await fetch(url, {
     headers: {
       'Content-Type': 'application/json',
       ...authHeaders,
