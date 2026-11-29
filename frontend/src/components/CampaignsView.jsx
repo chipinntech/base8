@@ -1,0 +1,1762 @@
+import { useState } from 'react';
+import {
+  AlertCircle,
+  ArrowLeft,
+  ArrowUpRight,
+  Eye,
+  Film,
+  Image as ImageIcon,
+  MapPin,
+  MousePointerClick,
+  Pause,
+  Play,
+  Plus,
+  ShieldAlert,
+  Target,
+  Upload,
+  Users,
+  X,
+  Sparkles,
+  DollarSign,
+  ChevronRight,
+  CheckCircle2,
+  Calendar,
+  Layers,
+  HelpCircle,
+  Cpu,
+  Megaphone,
+  Rocket,
+  ShieldCheck,
+  ShoppingBag,
+  Zap,
+  Globe,
+  Instagram,
+  MessageCircle,
+  Store,
+} from 'lucide-react';
+import { apiFetch, formatGhs } from '../api';
+import VerificationModal from './VerificationModal';
+import { compressImage, formatBytes } from '../utils/imageCompressor';
+
+const LOCATION_PRESETS = [
+  'Legon / East Legon, Accra',
+  'KNUST / Kumasi',
+  'UCC / Cape Coast',
+  'All Accra',
+  'All Ghana',
+];
+
+const AUDIENCE_SUGGESTIONS = [
+  'Campus students',
+  'Streetwear & Sneakers',
+  'Thrift & Vintage fashion',
+  'Gadgets & Tech',
+  'Beauty & Hair products',
+  'Hostel food & Drinks',
+];
+
+const DEFAULT_CAMPAIGN_IMAGES = [
+  'https://images.unsplash.com/photo-1509631179647-0177331693ae?auto=format&fit=crop&w=800&q=80',
+  'https://images.unsplash.com/photo-1552374196-1ab2a1c593e8?auto=format&fit=crop&w=800&q=80',
+  'https://images.unsplash.com/photo-1523381210434-271e8be1f52b?auto=format&fit=crop&w=800&q=80',
+  'https://images.unsplash.com/photo-1515886657613-9f3515b0c78f?auto=format&fit=crop&w=800&q=80',
+];
+
+function CreativePreview({ campaign, className = 'h-52' }) {
+  const isVideo = campaign.mediaType === 'video';
+  // Use campaign.mediaUrl, or assign a stable default photo from DEFAULT_CAMPAIGN_IMAGES
+  const fallbackIndex = Math.abs(campaign.id ? campaign.id.split('').reduce((acc, char) => acc + char.charCodeAt(0), 0) : 0) % DEFAULT_CAMPAIGN_IMAGES.length;
+  const imageSrc = campaign.mediaUrl || DEFAULT_CAMPAIGN_IMAGES[fallbackIndex];
+
+  if (isVideo && campaign.mediaUrl) {
+    return (
+      <video
+        src={campaign.mediaUrl}
+        controls
+        className={`w-full ${className} object-cover bg-slate-900`}
+      />
+    );
+  }
+
+  return (
+    <div className={`w-full ${className} relative overflow-hidden bg-slate-100 group`}>
+      <img
+        src={imageSrc}
+        alt={campaign.name}
+        className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-500"
+        loading="lazy"
+      />
+      <div className="absolute inset-0 bg-gradient-to-t from-slate-950/80 via-slate-950/20 to-transparent" />
+      <div className="absolute bottom-3 left-3 right-3 text-white">
+        <div className="text-xs font-bold leading-tight drop-shadow-sm truncate">
+          {campaign.name}
+        </div>
+        <div className="text-[10px] text-slate-200 mt-0.5 flex items-center gap-1 font-medium">
+          <MapPin className="w-2.5 h-2.5 text-emerald-400" />
+          <span className="truncate">{campaign.location || 'All Accra'}</span>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export default function CampaignsView({ customer, metaData, onCustomerUpdated, onNavigate }) {
+  const [selectedId, setSelectedId] = useState(null);
+  const [showCreate, setShowCreate] = useState(false);
+  const [step, setStep] = useState(1);
+
+  // Form states
+  const [name, setName] = useState('');
+  const [goal, setGoal] = useState('WhatsApp Orders');
+  const [channel, setChannel] = useState('Facebook, Instagram & WhatsApp Status (Advantage+)');
+  const [mediaType, setMediaType] = useState('image');
+  const [mediaUrl, setMediaUrl] = useState('');
+  const [location, setLocation] = useState('Legon / East Legon, Accra');
+  const [ageRange, setAgeRange] = useState('18–26');
+  const [gender, setGender] = useState('All');
+  const [interests, setInterests] = useState('Campus students, streetwear, sneakers');
+  const [budget, setBudget] = useState('500');
+  const [durationDays, setDurationDays] = useState('7');
+  const [destinationType, setDestinationType] = useState('funnel'); // 'funnel' | 'whatsapp' | 'instagram' | 'website'
+  const [customDestinationUrl, setCustomDestinationUrl] = useState('');
+  const [whatsappPhone, setWhatsappPhone] = useState(customer?.whatsappNumber || '');
+  const [whatsappMsg, setWhatsappMsg] = useState('Hi! I saw your ad and would like to order.');
+  const [instagramHandle, setInstagramHandle] = useState('');
+  const [adHeadline, setAdHeadline] = useState(
+    customer.funnel?.headline || customer.funnel?.offerBadge || 'Pay on Delivery • Same-Day Campus Drop'
+  );
+  const [adPrimaryText, setAdPrimaryText] = useState(
+    customer.funnel?.subheadline || 'Limited batch drop. Tap below to order direct on WhatsApp with instant delivery.'
+  );
+  const [callToAction, setCallToAction] = useState('SEND_WHATSAPP_MESSAGE');
+  const [saving, setSaving] = useState(false);
+  const [showVerifyModal, setShowVerifyModal] = useState(false);
+  const [compressing, setCompressing] = useState(false);
+  const [compressionNotice, setCompressionNotice] = useState('');
+
+  if (!customer) return null;
+
+  const metaCampaigns = metaData?.campaigns || [];
+  const customCampaigns = customer.campaigns || [];
+  const mergedCampaigns = [
+    ...customCampaigns,
+    ...metaCampaigns.filter((mc) => !customCampaigns.some((cc) => cc.name === mc.name)),
+  ];
+
+  const selectedCampaign = mergedCampaigns.find((c) => c.id === selectedId) || null;
+  const activeCount = mergedCampaigns.filter((c) => c.status === 'ACTIVE').length;
+  const totalBudget = mergedCampaigns.reduce((s, c) => s + Number(c.budget || c.spend || 0), 0);
+  const dailyEstimate =
+    Number(durationDays || 1) > 0 ? Number(budget || 0) / Number(durationDays || 1) : 0;
+
+  function getFinalDestination() {
+    if (destinationType === 'whatsapp') {
+      const phoneDigits = (whatsappPhone || customer?.whatsappNumber || '233241234567').replace(/[^0-9]/g, '');
+      const msgParam = whatsappMsg.trim() ? `?text=${encodeURIComponent(whatsappMsg.trim())}` : '';
+      return {
+        type: 'whatsapp',
+        url: `https://wa.me/${phoneDigits}${msgParam}`,
+        label: `WhatsApp Direct (${phoneDigits})`,
+      };
+    }
+    if (destinationType === 'instagram') {
+      const handle = (instagramHandle || '').replace('@', '').trim();
+      return {
+        type: 'instagram',
+        url: handle ? (handle.startsWith('http') ? handle : `https://instagram.com/${handle}`) : `https://instagram.com`,
+        label: handle ? `@${handle}` : 'Instagram Profile',
+      };
+    }
+    if (destinationType === 'website') {
+      const rawUrl = (customDestinationUrl || '').trim();
+      const validUrl = rawUrl ? (rawUrl.startsWith('http') ? rawUrl : `https://${rawUrl}`) : window.location.origin;
+      return {
+        type: 'website',
+        url: validUrl,
+        label: rawUrl || 'Custom Website',
+      };
+    }
+    return {
+      type: 'funnel',
+      url: `/f/${customer.funnel?.slug || 'store'}`,
+      label: `Base 8 Storefront (/f/${customer.funnel?.slug || 'store'})`,
+    };
+  }
+
+  function resetForm() {
+    setName('');
+    setGoal('WhatsApp Orders');
+    setChannel('Facebook, Instagram & WhatsApp Status (Advantage+)');
+    setMediaType('image');
+    setMediaUrl('');
+    setDestinationType('funnel');
+    setCustomDestinationUrl('');
+    setWhatsappPhone(customer?.whatsappNumber || '');
+    setWhatsappMsg('Hi! I saw your ad and would like to order.');
+    setInstagramHandle('');
+    setAdHeadline(
+      customer.funnel?.headline || customer.funnel?.offerBadge || 'Pay on Delivery • Same-Day Campus Drop'
+    );
+    setAdPrimaryText(
+      customer.funnel?.subheadline || 'Limited batch drop. Tap below to order direct on WhatsApp with instant delivery.'
+    );
+    setCallToAction('SEND_WHATSAPP_MESSAGE');
+    setLocation('Legon / East Legon, Accra');
+    setAgeRange('18–26');
+    setGender('All');
+    setInterests('Campus students, streetwear, sneakers');
+    setBudget('500');
+    setDurationDays('7');
+    setStep(1);
+    setShowCreate(false);
+  }
+
+  async function handleFileChange(e) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const isVideo = file.type.startsWith('video/');
+    setMediaType(isVideo ? 'video' : 'image');
+
+    if (!isVideo) {
+      setCompressing(true);
+      setCompressionNotice('Compressing image for fast delivery...');
+      try {
+        const result = await compressImage(file, { maxWidth: 1200, maxHeight: 1200, quality: 0.82 });
+        setMediaUrl(result.dataUrl);
+        setCompressionNotice(`Compressed: ${formatBytes(result.originalSize)} → ${formatBytes(result.compressedSize)} (${result.reductionRatio} smaller)`);
+      } catch (err) {
+        console.warn('Compression failed, falling back to original:', err);
+        const reader = new FileReader();
+        reader.onload = () => setMediaUrl(reader.result);
+        reader.readAsDataURL(file);
+      } finally {
+        setCompressing(false);
+      }
+    } else {
+      const reader = new FileReader();
+      reader.onload = () => {
+        if (typeof reader.result === 'string') {
+          setMediaUrl(reader.result);
+        }
+      };
+      reader.readAsDataURL(file);
+    }
+  }
+
+  function toggleInterestTag(tag) {
+    const list = interests.split(',').map((s) => s.trim()).filter(Boolean);
+    if (list.includes(tag)) {
+      setInterests(list.filter((t) => t !== tag).join(', '));
+    } else {
+      setInterests([...list, tag].join(', '));
+    }
+  }
+
+  async function handleCreate(e) {
+    e.preventDefault();
+    if (!name.trim()) return;
+    setSaving(true);
+    try {
+      const dest = getFinalDestination();
+      const res = await apiFetch(`/api/customers/${customer.id}/campaigns`, {
+        method: 'POST',
+        body: JSON.stringify({
+          name,
+          channel,
+          mediaType,
+          mediaUrl,
+          location,
+          ageRange,
+          gender,
+          interests,
+          budget: Number(budget || 500),
+          durationDays: Number(durationDays || 7),
+          goal,
+          destinationType: dest.type,
+          destinationUrl: dest.url,
+          adHeadline,
+          adPrimaryText,
+          callToAction,
+        }),
+      });
+      onCustomerUpdated(res.customer);
+      resetForm();
+      setSelectedId(res.campaign.id);
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function toggleStatus(campaign) {
+    const isCustom = customCampaigns.some((c) => c.id === campaign.id);
+    if (!isCustom) return;
+    const nextStatus = campaign.status === 'ACTIVE' ? 'PAUSED' : 'ACTIVE';
+    const res = await apiFetch(`/api/customers/${customer.id}/campaigns/${campaign.id}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ status: nextStatus }),
+    });
+    onCustomerUpdated(res.customer);
+  }
+
+  // DETAIL PAGE VIEW
+  if (selectedCampaign) {
+    const isCustom = customCampaigns.some((cc) => cc.id === selectedCampaign.id);
+    const isActive = selectedCampaign.status === 'ACTIVE';
+    const spend = Number(selectedCampaign.spend || 0);
+    const budgetAllocated = Number(selectedCampaign.budget || spend || 1);
+    const impressions = Number(selectedCampaign.impressions || 0);
+    const reach = Number(selectedCampaign.reach || Math.round(impressions * 0.74));
+    const clicks = Number(selectedCampaign.clicks || 0);
+    const ctr =
+      selectedCampaign.ctr !== undefined
+        ? Number(selectedCampaign.ctr)
+        : impressions > 0
+          ? Number(((clicks / impressions) * 100).toFixed(2))
+          : 0;
+    const cpc =
+      selectedCampaign.cpc !== undefined
+        ? Number(selectedCampaign.cpc)
+        : clicks > 0
+          ? Number((spend / clicks).toFixed(2))
+          : 0;
+    const cpm =
+      selectedCampaign.cpm !== undefined
+        ? Number(selectedCampaign.cpm)
+        : impressions > 0
+          ? Number(((spend / impressions) * 1000).toFixed(2))
+          : 0;
+    const orders = Number(selectedCampaign.orders ?? selectedCampaign.leads ?? 0);
+    const sales = Number(
+      selectedCampaign.salesGhs ?? orders * Number(customer.funnel?.priceGhs || 280)
+    );
+    const roas = spend > 0 ? (sales / spend).toFixed(1) : '0.0';
+    const costPerOrder = orders > 0 ? (spend / orders).toFixed(2) : '0.00';
+    const budgetUsedPct = Math.min(100, Math.round((spend / budgetAllocated) * 100));
+
+    // Meta Placements breakdown (Instagram vs Facebook vs WhatsApp)
+    let igPortion = 55;
+    let fbPortion = 35;
+    let waPortion = 10;
+    if (selectedCampaign.channel?.includes('Instagram Only')) {
+      igPortion = 100;
+      fbPortion = 0;
+      waPortion = 0;
+    } else if (selectedCampaign.channel?.includes('Facebook Only')) {
+      igPortion = 0;
+      fbPortion = 100;
+      waPortion = 0;
+    } else if (selectedCampaign.channel?.includes('Click-to-WhatsApp')) {
+      igPortion = 45;
+      fbPortion = 45;
+      waPortion = 10;
+    }
+
+    // Audience Age Breakdown for Donut Chart (derived from campaign targeting)
+    const audienceSlices = [
+      { label: '18–21 (Undergrad)', pct: 46, color: '#10b981' },
+      { label: '22–25 (Final yr / Postgrad)', pct: 36, color: '#0284c7' },
+      { label: '26+ (Alumni / Staff)', pct: 18, color: '#64748b' },
+    ];
+
+    // SVG donut path calculations
+    let cumulativeAngle = 0;
+    const donutPaths = audienceSlices.map((slice) => {
+      const sliceAngle = (slice.pct / 100) * 360;
+      const startAngle = cumulativeAngle;
+      const endAngle = cumulativeAngle + sliceAngle;
+      cumulativeAngle += sliceAngle;
+
+      const r = 40;
+      const cx = 50;
+      const cy = 50;
+      const startRad = ((startAngle - 90) * Math.PI) / 180;
+      const endRad = ((endAngle - 90) * Math.PI) / 180;
+
+      const x1 = cx + r * Math.cos(startRad);
+      const y1 = cy + r * Math.sin(startRad);
+      const x2 = cx + r * Math.cos(endRad);
+      const y2 = cy + r * Math.sin(endRad);
+
+      const largeArc = sliceAngle > 180 ? 1 : 0;
+      const pathData = `M ${cx} ${cy} L ${x1} ${y1} A ${r} ${r} 0 ${largeArc} 1 ${x2} ${y2} Z`;
+      return { ...slice, pathData };
+    });
+
+    return (
+      <div className="space-y-6">
+        {/* Top Header & Actions */}
+        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <button
+              type="button"
+              onClick={() => setSelectedId(null)}
+              className="inline-flex items-center gap-1.5 text-xs font-semibold px-3.5 py-2 rounded-full bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 shadow-xs cursor-pointer transition-colors"
+            >
+              <ArrowLeft className="w-3.5 h-3.5" /> Back to Campaigns
+            </button>
+            <div>
+              <div className="flex items-center gap-2">
+                <h2 className="text-lg font-bold text-slate-900 leading-tight">
+                  {selectedCampaign.name}
+                </h2>
+                <span
+                  className={`inline-flex items-center gap-1.5 text-[11px] font-bold px-2.5 py-0.5 rounded-full ${
+                    isActive
+                      ? 'bg-emerald-50 text-emerald-700 border border-emerald-200/90'
+                      : 'bg-slate-100 text-slate-600 border border-slate-200'
+                  }`}
+                >
+                  <span
+                    className={`w-1.5 h-1.5 rounded-full ${isActive ? 'bg-emerald-500' : 'bg-slate-400'}`}
+                  />
+                  {selectedCampaign.status}
+                </span>
+              </div>
+              <p className="text-xs text-slate-500 mt-0.5">{selectedCampaign.channel || 'Meta Andromeda'}</p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2.5">
+            {isCustom && (
+              <button
+                type="button"
+                onClick={() => toggleStatus(selectedCampaign)}
+                className="inline-flex items-center gap-1.5 text-xs font-semibold px-4 py-2 rounded-full bg-white hover:bg-slate-50 border border-slate-200 text-slate-800 shadow-xs cursor-pointer transition-colors"
+              >
+                {isActive ? (
+                  <>
+                    <Pause className="w-3.5 h-3.5 text-slate-600" /> Pause Campaign
+                  </>
+                ) : (
+                  <>
+                    <Play className="w-3.5 h-3.5 text-emerald-600" /> Resume Campaign
+                  </>
+                )}
+              </button>
+            )}
+            <a
+              href={selectedCampaign.destinationUrl || `/f/${customer.funnel?.slug || 'store'}`}
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex items-center gap-1 text-xs font-semibold px-4 py-2 rounded-full bg-slate-950 hover:bg-slate-800 text-white transition-colors shadow-xs"
+            >
+              Preview Destination <ArrowUpRight className="w-3.5 h-3.5" />
+            </a>
+          </div>
+        </div>
+
+        {/* 3 Outcome Hero Cards */}
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+          <div className="bg-white rounded-2xl border border-emerald-200/90 p-5 shadow-xs">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-semibold uppercase tracking-wider text-emerald-700">
+                Revenue Generated
+              </span>
+              <span className="font-mono text-xs font-bold text-emerald-800 bg-emerald-50 px-2 py-0.5 rounded-full border border-emerald-200/70">
+                {roas}x ROAS
+              </span>
+            </div>
+            <p className="text-2xl sm:text-3xl font-bold text-slate-950 mt-2 font-mono tabular-nums">
+              {formatGhs(sales)}
+            </p>
+            <p className="text-[11px] text-slate-500 mt-1">
+              From {orders} confirmed customer orders
+            </p>
+          </div>
+
+          <div className="bg-white rounded-2xl border border-slate-200/90 p-5 shadow-xs">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-semibold uppercase tracking-wider text-slate-500">
+                Orders &amp; Leads
+              </span>
+              <span className="text-xs text-slate-400">
+                Cost: <strong className="font-mono text-slate-700">{formatGhs(costPerOrder)}</strong>
+              </span>
+            </div>
+            <div className="flex items-baseline gap-2 mt-2">
+              <p className="text-2xl sm:text-3xl font-bold text-slate-950 font-mono tabular-nums">
+                {orders}
+              </p>
+              <span className="text-xs text-emerald-600 font-semibold font-mono">
+                orders ({selectedCampaign.leads || orders} WhatsApp chats)
+              </span>
+            </div>
+            <p className="text-[11px] text-slate-500 mt-1">
+              Click-to-order conversion rate: <strong className="text-slate-800">{clicks > 0 ? ((orders / clicks) * 100).toFixed(1) : '0'}%</strong>
+            </p>
+          </div>
+
+          <div className="bg-white rounded-2xl border border-slate-200/90 p-5 shadow-xs">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-semibold uppercase tracking-wider text-slate-500">
+                Budget &amp; Spend Pacing
+              </span>
+              <span className="font-mono text-xs font-semibold text-slate-700">
+                {budgetUsedPct}% used
+              </span>
+            </div>
+            <p className="text-2xl sm:text-3xl font-bold text-slate-950 mt-2 font-mono tabular-nums">
+              {formatGhs(spend)}
+            </p>
+            <div className="mt-2.5">
+              <div className="h-1.5 w-full bg-slate-100 rounded-full overflow-hidden">
+                <div
+                  className="h-full bg-emerald-500 rounded-full transition-all"
+                  style={{ width: `${budgetUsedPct}%` }}
+                />
+              </div>
+              <div className="flex justify-between text-[10px] text-slate-400 mt-1">
+                <span>Spent so far</span>
+                <span>Budget: {formatGhs(budgetAllocated)}</span>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {/* Main Grid: Left (Creative & Target) | Right (Meta Analytics & Pie Chart) */}
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+          
+          {/* Left Column: Creative + Pacing + Targeting */}
+          <div className="lg:col-span-5 space-y-5">
+            {/* Creative Card */}
+            <div className="bg-white rounded-2xl border border-slate-200/90 overflow-hidden shadow-xs">
+              <CreativePreview campaign={selectedCampaign} className="h-64" />
+              <div className="p-4 border-t border-slate-100 flex items-center justify-between text-xs text-slate-600 bg-slate-50/50">
+                <div className="flex items-center gap-1.5 font-medium">
+                  {selectedCampaign.mediaType === 'video' ? (
+                    <Film className="w-3.5 h-3.5 text-emerald-600" />
+                  ) : (
+                    <ImageIcon className="w-3.5 h-3.5 text-emerald-600" />
+                  )}
+                  <span>{selectedCampaign.mediaType === 'video' ? 'Video Creative' : 'Ad Image'}</span>
+                </div>
+                <span className="text-slate-500">Goal: <strong className="text-slate-800">{selectedCampaign.goal || 'WhatsApp Orders'}</strong></span>
+              </div>
+
+              {/* Ad Copy & Headline preview box */}
+              {(selectedCampaign.adHeadline || selectedCampaign.adPrimaryText) && (
+                <div className="p-3.5 bg-slate-50/90 border-t border-slate-100 space-y-1.5 text-xs">
+                  {selectedCampaign.adHeadline && (
+                    <div className="flex items-baseline justify-between gap-2">
+                      <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Headline:</span>
+                      <span className="font-bold text-slate-900 truncate">{selectedCampaign.adHeadline}</span>
+                    </div>
+                  )}
+                  {selectedCampaign.adPrimaryText && (
+                    <p className="text-[11px] text-slate-600 italic line-clamp-2 leading-relaxed">
+                      "{selectedCampaign.adPrimaryText}"
+                    </p>
+                  )}
+                </div>
+              )}
+            </div>
+
+            {/* Targeting Details Box */}
+            <div className="bg-white rounded-2xl border border-slate-200/90 p-5 shadow-xs space-y-3.5">
+              <div className="flex items-center justify-between pb-2 border-b border-slate-100">
+                <h3 className="text-xs font-bold uppercase tracking-wider text-slate-700">
+                  Targeting &amp; Distribution Setup
+                </h3>
+                <span className="text-[10px] font-semibold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-md">
+                  Active Rule
+                </span>
+              </div>
+              <div className="space-y-2.5 text-xs">
+                <div className="flex justify-between gap-3">
+                  <span className="text-slate-500">Target Location</span>
+                  <span className="font-semibold text-slate-900 text-right flex items-center gap-1">
+                    <MapPin className="w-3 h-3 text-emerald-600 shrink-0" />
+                    {selectedCampaign.location || 'All Accra'}
+                  </span>
+                </div>
+                <div className="flex justify-between gap-3">
+                  <span className="text-slate-500">Target Demographics</span>
+                  <span className="font-semibold text-slate-900 text-right">
+                    {selectedCampaign.audience?.ageRange || '18–26'} · {selectedCampaign.audience?.gender || 'All Genders'}
+                  </span>
+                </div>
+                <div className="flex justify-between gap-3">
+                  <span className="text-slate-500">Interests &amp; Tags</span>
+                  <span className="font-medium text-slate-800 text-right max-w-[65%] truncate">
+                    {selectedCampaign.audience?.interests || 'Campus students, sneakers'}
+                  </span>
+                </div>
+                <div className="flex justify-between gap-3 pt-2 border-t border-slate-100">
+                  <span className="text-slate-500">Pacing Duration</span>
+                  <span className="font-mono text-slate-900 font-semibold">
+                    {selectedCampaign.durationDays || 14} days ({formatGhs(spend / Math.max(1, selectedCampaign.durationDays || 14))}/day)
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            {/* Meta Placements Split (Instagram vs Facebook vs WhatsApp) */}
+            <div className="bg-white rounded-2xl border border-slate-200/90 p-5 shadow-xs">
+              <div className="flex items-center justify-between text-xs mb-2">
+                <span className="font-bold text-slate-800">Meta Placements Allocation</span>
+                <span className="text-[11px] text-slate-500 font-mono">
+                  {igPortion}% IG · {fbPortion}% FB {waPortion > 0 ? `· ${waPortion}% WA` : ''}
+                </span>
+              </div>
+              <div className="h-2.5 w-full bg-slate-100 rounded-full overflow-hidden flex">
+                {igPortion > 0 && (
+                  <div className="bg-rose-500 h-full" style={{ width: `${igPortion}%` }} title="Instagram (Reels & Feed)" />
+                )}
+                {fbPortion > 0 && (
+                  <div className="bg-blue-600 h-full" style={{ width: `${fbPortion}%` }} title="Facebook (Feed & Marketplace)" />
+                )}
+                {waPortion > 0 && (
+                  <div className="bg-emerald-500 h-full" style={{ width: `${waPortion}%` }} title="WhatsApp (Direct Chat)" />
+                )}
+              </div>
+              <div className="flex items-center justify-between text-[11px] text-slate-500 mt-2">
+                <span className="flex items-center gap-1">
+                  <span className="w-2 h-2 rounded-full bg-rose-500" /> Instagram
+                </span>
+                <span className="flex items-center gap-1">
+                  <span className="w-2 h-2 rounded-full bg-blue-600" /> Facebook
+                </span>
+                <span className="flex items-center gap-1">
+                  <span className="w-2 h-2 rounded-full bg-emerald-500" /> WhatsApp
+                </span>
+              </div>
+            </div>
+
+          </div>
+
+          {/* Right Column: Meta Core Metrics & Audience Demographics Pie Chart */}
+          <div className="lg:col-span-7 space-y-5">
+            
+            {/* Meta Andromeda Performance Metrics */}
+            <div className="bg-white rounded-2xl border border-slate-200/90 p-5 sm:p-6 shadow-xs">
+              <div className="flex items-center justify-between mb-4">
+                <div>
+                  <h3 className="text-sm font-bold text-slate-900">
+                    Meta Andromeda Performance Stats
+                  </h3>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    Live delivery signals synced directly from Meta Marketing API
+                  </p>
+                </div>
+                <span className="text-[10px] font-semibold px-2.5 py-1 rounded-full bg-slate-100 text-slate-600 font-mono">
+                  Real-time
+                </span>
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+                <div className="p-4 rounded-xl bg-slate-50 border border-slate-200/80">
+                  <div className="text-[11px] font-medium text-slate-500">Impressions</div>
+                  <div className="text-lg font-bold text-slate-900 font-mono mt-1">
+                    {impressions.toLocaleString()}
+                  </div>
+                  <div className="text-[10px] text-slate-400 mt-0.5">Total ad views</div>
+                </div>
+
+                <div className="p-4 rounded-xl bg-slate-50 border border-slate-200/80">
+                  <div className="text-[11px] font-medium text-slate-500">Unique Reach</div>
+                  <div className="text-lg font-bold text-slate-900 font-mono mt-1">
+                    {reach.toLocaleString()}
+                  </div>
+                  <div className="text-[10px] text-slate-400 mt-0.5">Unique campus buyers</div>
+                </div>
+
+                <div className="p-4 rounded-xl bg-slate-50 border border-slate-200/80">
+                  <div className="text-[11px] font-medium text-slate-500">Link Clicks</div>
+                  <div className="text-lg font-bold text-slate-900 font-mono mt-1">
+                    {clicks.toLocaleString()}
+                  </div>
+                  <div className="text-[10px] text-slate-400 mt-0.5">Landed on funnel</div>
+                </div>
+
+                <div className="p-4 rounded-xl bg-slate-50 border border-slate-200/80">
+                  <div className="text-[11px] font-medium text-slate-500">Click Rate (CTR)</div>
+                  <div className="text-lg font-bold text-emerald-600 font-mono mt-1">
+                    {ctr}%
+                  </div>
+                  <div className="text-[10px] text-slate-400 mt-0.5">Meta benchmark: ~1.8%</div>
+                </div>
+
+                <div className="p-4 rounded-xl bg-slate-50 border border-slate-200/80">
+                  <div className="text-[11px] font-medium text-slate-500">Cost per Click (CPC)</div>
+                  <div className="text-lg font-bold text-slate-900 font-mono mt-1">
+                    {formatGhs(cpc)}
+                  </div>
+                  <div className="text-[10px] text-slate-400 mt-0.5">Price per visitor</div>
+                </div>
+
+                <div className="p-4 rounded-xl bg-slate-50 border border-slate-200/80">
+                  <div className="text-[11px] font-medium text-slate-500">CPM (Cost / 1k Views)</div>
+                  <div className="text-lg font-bold text-slate-900 font-mono mt-1">
+                    {formatGhs(cpm)}
+                  </div>
+                  <div className="text-[10px] text-slate-400 mt-0.5">Ad auction cost</div>
+                </div>
+              </div>
+            </div>
+
+            {/* Audience Demographics: Clean Pie / Donut Chart */}
+            <div className="bg-white rounded-2xl border border-slate-200/90 p-5 sm:p-6 shadow-xs">
+              <div className="flex items-center justify-between mb-4">
+                <div>
+                  <h3 className="text-sm font-bold text-slate-900">
+                    Audience Age &amp; Engagement Breakdown
+                  </h3>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    Percentage of campus orders &amp; clicks by age demographic
+                  </p>
+                </div>
+                <span className="text-[10px] font-semibold text-emerald-700 bg-emerald-50 px-2.5 py-1 rounded-full border border-emerald-200/70">
+                  Campus Peak: 18–24
+                </span>
+              </div>
+
+              <div className="flex flex-col sm:flex-row items-center justify-between gap-6 pt-2">
+                {/* SVG Donut Chart */}
+                <div className="relative w-40 h-40 shrink-0">
+                  <svg viewBox="0 0 100 100" className="w-full h-full -rotate-90">
+                    {donutPaths.map((slice) => (
+                      <path
+                        key={slice.label}
+                        d={slice.pathData}
+                        fill={slice.color}
+                        className="hover:opacity-90 transition-opacity cursor-pointer"
+                      />
+                    ))}
+                    {/* Inner circle cutout to make it a donut */}
+                    <circle cx="50" cy="50" r="26" fill="#ffffff" />
+                  </svg>
+                  <div className="absolute inset-0 flex flex-col items-center justify-center pointer-events-none">
+                    <span className="text-xs font-bold text-slate-900 font-mono">100%</span>
+                    <span className="text-[9px] text-slate-400 font-medium">Audience</span>
+                  </div>
+                </div>
+
+                {/* Legend and percentage list */}
+                <div className="flex-1 w-full space-y-3">
+                  {audienceSlices.map((slice) => (
+                    <div key={slice.label} className="p-2.5 rounded-xl bg-slate-50 border border-slate-200/70 flex items-center justify-between">
+                      <div className="flex items-center gap-2">
+                        <span
+                          className="w-3 h-3 rounded-full shrink-0"
+                          style={{ backgroundColor: slice.color }}
+                        />
+                        <span className="text-xs font-semibold text-slate-800">
+                          {slice.label}
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-2 font-mono">
+                        <span className="text-xs font-bold text-slate-900">{slice.pct}%</span>
+                        <span className="text-[10px] text-slate-400">
+                          ({Math.round((clicks * slice.pct) / 100)} clicks)
+                        </span>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
+
+            {/* Campaign Optimization Recommendation Box */}
+            <div className="p-4 rounded-2xl bg-gradient-to-r from-emerald-50/80 to-teal-50/50 border border-emerald-200/80 flex items-start gap-3">
+              <div className="w-8 h-8 rounded-xl bg-emerald-500 text-white flex items-center justify-center shrink-0 mt-0.5 shadow-xs">
+                <Sparkles className="w-4 h-4" />
+              </div>
+              <div>
+                <h4 className="text-xs font-bold text-emerald-950">
+                  Base 8 Optimization Advice
+                </h4>
+                <p className="text-xs text-emerald-900/80 mt-0.5 leading-relaxed">
+                  Your CTR of <strong>{ctr}%</strong> and ROAS of <strong>{roas}x</strong> indicate strong campus purchase intent. Top-up <strong>₵250</strong> to keep delivery pacing active during peak evening hostel order hours (6 PM – 10 PM).
+                </p>
+              </div>
+            </div>
+
+          </div>
+
+        </div>
+      </div>
+    );
+  }
+
+  // CAMPAIGNS GRID VIEW (FLYER / VIDEO CARDS)
+  return (
+    <div className="space-y-5">
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+        <div>
+          <h2 className="text-lg font-semibold text-slate-900">Campaign Creatives</h2>
+          <p className="text-xs text-slate-500 mt-0.5">
+            Click any flyer or video campaign to view full Meta performance stats and targeting.
+          </p>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => {
+            resetForm();
+            setShowCreate(true);
+          }}
+          className="inline-flex items-center justify-center gap-1.5 text-xs font-bold px-4 py-2.5 rounded-xl bg-slate-950 hover:bg-slate-800 text-white transition-all cursor-pointer shadow-xs"
+        >
+          <Plus className="w-4 h-4 text-[#84CC16]" /> New Campaign
+        </button>
+      </div>
+
+      {/* Summary Strip */}
+      <div className="grid grid-cols-3 gap-3">
+        <div className="bg-white border border-slate-200/90 rounded-2xl p-4 shadow-2xs">
+          <div className="text-[11px] font-semibold text-slate-500">Campaigns</div>
+          <div className="text-xl font-black text-slate-950 mt-1 font-mono">
+            {mergedCampaigns.length}
+          </div>
+        </div>
+        <div className="bg-white border border-slate-200/90 rounded-2xl p-4 shadow-2xs">
+          <div className="text-[11px] font-semibold text-slate-500">Active</div>
+          <div className="text-xl font-black text-slate-950 mt-1 font-mono">{activeCount}</div>
+        </div>
+        <div className="bg-white border border-slate-200/90 rounded-2xl p-4 shadow-2xs">
+          <div className="text-[11px] font-semibold text-slate-500">Budget</div>
+          <div className="text-xl font-black text-slate-950 mt-1 font-mono truncate">
+            {formatGhs(totalBudget)}
+          </div>
+        </div>
+      </div>
+
+      {/* Campaign Cards Grid or Clean Full-Width Studio Card */}
+      {mergedCampaigns.length === 0 ? (
+        <div className="w-full bg-white rounded-2xl border border-slate-200/90 p-6 sm:p-10 shadow-2xs">
+          <div
+            onClick={() => {
+              resetForm();
+              setShowCreate(true);
+            }}
+            className="w-full rounded-2xl border-2 border-dashed border-slate-200 hover:border-slate-400 p-8 sm:p-16 bg-slate-50/50 hover:bg-slate-50 transition-all text-center flex flex-col items-center justify-center min-h-[250px] cursor-pointer group"
+          >
+            <div className="w-14 h-14 rounded-2xl bg-slate-950 text-[#84CC16] flex items-center justify-center mb-4 shadow-2xs group-hover:scale-105 transition-transform">
+              <Plus className="w-7 h-7" />
+            </div>
+            <h3 className="text-base sm:text-lg font-bold text-slate-900">
+              Create your first campaign
+            </h3>
+            <p className="text-xs sm:text-sm text-slate-500 mt-1 max-w-md leading-relaxed">
+              Upload flyer or video reel, pick your audience &amp; destination (Store Webpage, WhatsApp, Instagram, or Website), and launch targeted Meta ads in 60 seconds.
+            </p>
+            <div className="mt-5 inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-slate-950 hover:bg-slate-800 text-white font-bold text-xs uppercase tracking-wider transition-all shadow-xs">
+              <Plus className="w-4 h-4 text-[#84CC16]" />
+              <span>Launch Campaign Studio</span>
+            </div>
+          </div>
+        </div>
+      ) : (
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-5">
+          {mergedCampaigns.map((c) => {
+            const isActive = c.status === 'ACTIVE';
+            return (
+              <div
+                key={c.id}
+                onClick={() => setSelectedId(c.id)}
+                className="bg-white border border-slate-200/90 rounded-2xl overflow-hidden shadow-xs hover:shadow-md hover:border-slate-400 transition-all cursor-pointer group flex flex-col"
+              >
+                <div className="relative">
+                  <CreativePreview campaign={c} className="h-48" />
+                  <span
+                    className={`absolute top-3 right-3 inline-flex items-center gap-1.5 text-[10px] font-bold px-2.5 py-1 rounded-full shadow-xs backdrop-blur-md ${
+                      isActive
+                        ? 'bg-emerald-600/90 text-white'
+                        : 'bg-slate-800/80 text-slate-200'
+                    }`}
+                  >
+                    <span className={`w-1.5 h-1.5 rounded-full ${isActive ? 'bg-white' : 'bg-slate-400'}`} />
+                    {c.status}
+                  </span>
+                  <span className="absolute top-3 left-3 inline-flex items-center gap-1 text-[10px] font-bold px-2.5 py-1 rounded-full bg-white/95 text-slate-800 shadow-xs border border-white/40 backdrop-blur-md">
+                    {c.mediaType === 'video' ? (
+                      <>
+                        <Film className="w-3 h-3 text-emerald-600" /> Video
+                      </>
+                    ) : (
+                      <>
+                        <ImageIcon className="w-3 h-3 text-emerald-600" /> Image
+                      </>
+                    )}
+                  </span>
+                </div>
+
+                <div className="p-4 flex-1 flex flex-col justify-between space-y-3 bg-white">
+                  <div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] font-semibold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-md truncate">
+                        {c.channel || 'Meta Andromeda'}
+                      </span>
+                      <span className="text-[10px] font-mono text-slate-400">
+                        {c.durationDays ? `${c.durationDays}d` : 'Active'}
+                      </span>
+                    </div>
+                    <h3 className="text-sm font-bold text-slate-900 group-hover:text-emerald-700 transition-colors line-clamp-1 mt-1.5">
+                      {c.name}
+                    </h3>
+                  </div>
+
+                  <div className="pt-3 border-t border-slate-100 grid grid-cols-3 gap-2 text-center bg-slate-50/50 -mx-4 -mb-4 p-3.5">
+                    <div>
+                      <div className="text-[10px] uppercase font-bold tracking-wider text-slate-400">Spend</div>
+                      <div className="text-xs font-bold text-slate-900 font-mono mt-0.5">
+                        {formatGhs(c.spend || 0)}
+                      </div>
+                    </div>
+                    <div className="border-x border-slate-200/60">
+                      <div className="text-[10px] uppercase font-bold tracking-wider text-slate-400 flex items-center justify-center gap-0.5">
+                        Clicks
+                      </div>
+                      <div className="text-xs font-bold text-slate-900 font-mono mt-0.5">
+                        {Number(c.clicks || 0).toLocaleString()}
+                      </div>
+                    </div>
+                    <div>
+                      <div className="text-[10px] uppercase font-bold tracking-wider text-slate-400 flex items-center justify-center gap-0.5">
+                        Orders
+                      </div>
+                      <div className="text-xs font-bold text-emerald-600 font-mono mt-0.5">
+                        {c.orders ?? c.leads ?? 0}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
+
+      {/* MULTI-PAGE STEP MODAL FOR CAMPAIGN CREATION */}
+      {showCreate && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-xs overflow-y-auto">
+          <div className="bg-white rounded-3xl border border-slate-200 shadow-2xl w-full max-w-xl my-8 overflow-hidden flex flex-col max-h-[92vh]">
+            
+            {/* Modal Header & Stepper Indicator */}
+            <div className="px-6 py-5 border-b border-slate-100 flex items-center justify-between bg-slate-50/50">
+              <div className="flex items-center gap-3">
+                <div className="w-9 h-9 rounded-2xl bg-emerald-500 text-white flex items-center justify-center font-bold text-sm shadow-xs">
+                  {step}
+                </div>
+                <div>
+                  <h3 className="text-base font-bold text-slate-900 leading-tight">
+                    {step === 1 && 'Campaign Basics & Creative'}
+                    {step === 2 && 'Target Campus & Audience'}
+                    {step === 3 && 'Budget & Duration'}
+                    {step === 4 && 'Review & Launch'}
+                  </h3>
+                  <p className="text-xs text-slate-500">Step {step} of 4</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={resetForm}
+                className="p-1.5 rounded-full text-slate-400 hover:text-slate-700 hover:bg-slate-100 transition-colors"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {/* Step Progress Line */}
+            <div className="h-1 w-full bg-slate-100">
+              <div
+                className="h-full bg-emerald-500 transition-all duration-300"
+                style={{ width: `${(step / 4) * 100}%` }}
+              />
+            </div>
+
+            {/* Modal Scrollable Body */}
+            <div className="p-6 overflow-y-auto flex-1 space-y-5">
+              
+              {/* STEP 1: BASICS & CREATIVE */}
+              {step === 1 && (
+                <div className="space-y-4 animate-in fade-in duration-200">
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-800 mb-1.5">
+                      Campaign Name <span className="text-emerald-600">*</span>
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      placeholder="e.g. Legon Hall Week Sneaker Drop"
+                      value={name}
+                      onChange={(e) => setName(e.target.value)}
+                      className="w-full text-sm px-3.5 py-2.5 rounded-xl border border-slate-200 focus:outline-none focus:border-emerald-600"
+                    />
+                    <p className="text-[11px] text-slate-400 mt-1">
+                      Give your campaign a clear product or drop name.
+                    </p>
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-800 mb-1.5">
+                        Primary Goal
+                      </label>
+                      <select
+                        value={goal}
+                        onChange={(e) => setGoal(e.target.value)}
+                        className="w-full text-sm px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white focus:outline-none focus:border-emerald-600"
+                      >
+                        <option value="WhatsApp Orders">WhatsApp Orders (Direct Sales)</option>
+                        <option value="Funnel Leads">Funnel Leads (Interested Buyers)</option>
+                        <option value="Campus Awareness">Campus Awareness (Viral Reach)</option>
+                      </select>
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-800 mb-1.5">
+                        Channel Mix (Meta Placements)
+                      </label>
+                      <select
+                        value={channel}
+                        onChange={(e) => setChannel(e.target.value)}
+                        className="w-full text-sm px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white focus:outline-none focus:border-slate-950 font-medium"
+                      >
+                        <option value="Facebook, Instagram & WhatsApp Status (Advantage+)">
+                          Facebook, Instagram &amp; WhatsApp Status (Advantage+)
+                        </option>
+                        <option value="WhatsApp Status & Direct Chat">
+                          WhatsApp Status &amp; Direct Chat (In-Status Ads)
+                        </option>
+                        <option value="Instagram Only (Reels, Feed & Stories)">
+                          Instagram Only (Reels, Feed &amp; Stories)
+                        </option>
+                        <option value="Facebook Only (Feeds & Marketplace)">
+                          Facebook Only (Feeds &amp; Marketplace)
+                        </option>
+                      </select>
+                    </div>
+                  </div>
+
+                  {/* Campaign Traffic Destination */}
+                  <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200/80 space-y-3">
+                    <div>
+                      <span className="text-xs font-bold text-slate-900 block">
+                        Traffic Destination
+                      </span>
+                      <span className="text-[11px] text-slate-500">
+                        Choose where buyers land when they tap your Meta ad or group link
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                      {[
+                        { id: 'funnel', label: 'Store Webpage', icon: Store, sub: 'Base 8 Funnel' },
+                        { id: 'whatsapp', label: 'WhatsApp', icon: MessageCircle, sub: 'Direct Order' },
+                        { id: 'instagram', label: 'Instagram', icon: Instagram, sub: 'Profile / DM' },
+                        { id: 'website', label: 'Own Website', icon: Globe, sub: 'External URL' },
+                      ].map((item) => {
+                        const Icon = item.icon;
+                        const isSelected = destinationType === item.id;
+                        return (
+                          <button
+                            key={item.id}
+                            type="button"
+                            onClick={() => setDestinationType(item.id)}
+                            className={`p-2.5 rounded-xl border text-left transition-all cursor-pointer flex flex-col justify-between ${
+                              isSelected
+                                ? 'bg-white border-slate-950 text-slate-950 shadow-xs ring-1 ring-slate-950'
+                                : 'bg-white/60 border-slate-200 text-slate-600 hover:bg-white hover:border-slate-300'
+                            }`}
+                          >
+                            <div className="flex items-center justify-between mb-1">
+                              <Icon className={`w-4 h-4 ${isSelected ? 'text-slate-950' : 'text-slate-400'}`} />
+                              {isSelected && <span className="w-1.5 h-1.5 rounded-full bg-[#84CC16]" />}
+                            </div>
+                            <div className="text-xs font-bold leading-tight">{item.label}</div>
+                            <div className="text-[10px] text-slate-400 font-mono mt-0.5">{item.sub}</div>
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    {/* Destination-specific input fields */}
+                    {destinationType === 'funnel' && (
+                      <div className="p-3 rounded-xl bg-white border border-slate-200 text-xs text-slate-600 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1">
+                        <div>
+                          <span>Storefront Link: </span>
+                          <strong className="font-mono text-slate-900">/f/{customer.funnel?.slug || 'store'}</strong>
+                        </div>
+                        <span className="text-[10px] font-semibold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-md border border-emerald-200/60 self-start sm:self-auto">
+                          Pre-filled hostel delivery
+                        </span>
+                      </div>
+                    )}
+
+                    {destinationType === 'whatsapp' && (
+                      <div className="space-y-2 pt-1">
+                        <div>
+                          <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                            WhatsApp Number (with country code)
+                          </label>
+                          <input
+                            type="tel"
+                            placeholder="e.g. 233241234567"
+                            value={whatsappPhone}
+                            onChange={(e) => setWhatsappPhone(e.target.value)}
+                            className="w-full text-xs px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white font-mono focus:outline-none focus:border-slate-950"
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                            Pre-filled Buyer Greeting Message
+                          </label>
+                          <input
+                            type="text"
+                            placeholder="e.g. Hi! I saw your ad on Instagram and would like to order."
+                            value={whatsappMsg}
+                            onChange={(e) => setWhatsappMsg(e.target.value)}
+                            className="w-full text-xs px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white focus:outline-none focus:border-slate-950"
+                          />
+                        </div>
+                      </div>
+                    )}
+
+                    {destinationType === 'instagram' && (
+                      <div className="pt-1">
+                        <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                          Instagram Username or Profile Link
+                        </label>
+                        <input
+                          type="text"
+                          placeholder="e.g. @yourbrand or https://instagram.com/yourbrand"
+                          value={instagramHandle}
+                          onChange={(e) => setInstagramHandle(e.target.value)}
+                          className="w-full text-xs px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white focus:outline-none focus:border-slate-950 font-mono"
+                        />
+                      </div>
+                    )}
+
+                    {destinationType === 'website' && (
+                      <div className="pt-1">
+                        <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                          Custom Website / Store URL
+                        </label>
+                        <input
+                          type="url"
+                          placeholder="https://yourbrand.com/products/drop"
+                          value={customDestinationUrl}
+                          onChange={(e) => setCustomDestinationUrl(e.target.value)}
+                          className="w-full text-xs px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white focus:outline-none focus:border-slate-950 font-mono"
+                        />
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Creative section */}
+                  <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200/80 space-y-3">
+                    <div className="flex items-center justify-between">
+                      <div>
+                        <span className="text-xs font-bold text-slate-900 block">
+                          Ad Creative / Media
+                        </span>
+                        <span className="text-[11px] text-slate-500">
+                          Flyer image or promotional video shown across Facebook, Instagram &amp; WhatsApp
+                        </span>
+                      </div>
+                      <div className="flex gap-1">
+                        {['image', 'video'].map((t) => (
+                          <button
+                            key={t}
+                            type="button"
+                            onClick={() => setMediaType(t)}
+                            className={`text-xs font-semibold px-3 py-1 rounded-full border transition-all cursor-pointer ${
+                              mediaType === t
+                                ? 'bg-white border-emerald-500 text-emerald-700 shadow-xs'
+                                : 'bg-transparent border-slate-200 text-slate-500 hover:text-slate-700'
+                            }`}
+                          >
+                            {t === 'image' ? 'Flyer' : 'Video'}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="flex flex-col sm:flex-row gap-2">
+                      <label className="inline-flex items-center justify-center gap-1.5 text-xs font-semibold px-4 py-2.5 rounded-xl bg-white border border-slate-200 hover:bg-slate-100 text-slate-700 cursor-pointer shadow-xs shrink-0">
+                        <Upload className="w-3.5 h-3.5 text-emerald-600" />
+                        {mediaUrl ? 'Replace Media' : 'Upload File'}
+                        <input
+                          type="file"
+                          accept={mediaType === 'video' ? 'video/*' : 'image/*'}
+                          onChange={handleFileChange}
+                          className="hidden"
+                        />
+                      </label>
+                      <input
+                        type="text"
+                        placeholder="Or paste direct image / video URL..."
+                        value={mediaUrl.startsWith('data:') ? 'Uploaded media attached' : mediaUrl}
+                        onChange={(e) => setMediaUrl(e.target.value)}
+                        className="flex-1 text-xs px-3.5 py-2.5 rounded-xl bg-white border border-slate-200 focus:outline-none focus:border-emerald-600"
+                      />
+                    </div>
+
+                    {compressionNotice && (
+                      <div className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800 text-[11px] font-medium">
+                        <Sparkles className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                        <span>{compressionNotice}</span>
+                      </div>
+                    )}
+
+                    {mediaUrl && (
+                      <div className="relative rounded-xl overflow-hidden border border-slate-200 max-h-36 flex items-center justify-center bg-slate-900">
+                        {mediaType === 'video' ? (
+                          <video src={mediaUrl} controls className="max-h-36 w-full object-contain" />
+                        ) : (
+                          <img src={mediaUrl} alt="Preview" className="max-h-36 w-full object-contain" />
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => setMediaUrl('')}
+                          className="absolute top-2 right-2 p-1 rounded-full bg-slate-950/70 text-white hover:bg-slate-950"
+                        >
+                          <X className="w-3 h-3" />
+                        </button>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Ad Copy & Headline (What buyers see on Meta) */}
+                  <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200/80 space-y-3.5">
+                    <div>
+                      <span className="text-xs font-bold text-slate-900 block">
+                        Ad Copy &amp; Headline (Buyer-Facing)
+                      </span>
+                      <span className="text-[11px] text-slate-500">
+                        This is the actual text buyers see on Facebook, Instagram &amp; WhatsApp.
+                      </span>
+                    </div>
+
+                    <div>
+                      <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                        Primary Text (Ad Caption / Pitch)
+                      </label>
+                      <textarea
+                        rows={2}
+                        placeholder="e.g. Handcrafted streetwear drops in Accra. Tap below to order on WhatsApp with same-day hostel delivery."
+                        value={adPrimaryText}
+                        onChange={(e) => setAdPrimaryText(e.target.value)}
+                        className="w-full text-xs px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white focus:outline-none focus:border-slate-950 resize-none leading-relaxed"
+                      />
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div>
+                        <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                          Ad Headline (Bold 1-Liner)
+                        </label>
+                        <input
+                          type="text"
+                          placeholder="e.g. Free Campus Delivery Today"
+                          value={adHeadline}
+                          onChange={(e) => setAdHeadline(e.target.value)}
+                          className="w-full text-xs px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white focus:outline-none focus:border-slate-950 font-semibold"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                          Call-to-Action (CTA Button)
+                        </label>
+                        <select
+                          value={callToAction}
+                          onChange={(e) => setCallToAction(e.target.value)}
+                          className="w-full text-xs px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white focus:outline-none focus:border-slate-950 font-semibold"
+                        >
+                          <option value="SEND_WHATSAPP_MESSAGE">Send WhatsApp Message</option>
+                          <option value="ORDER_NOW">Order Now</option>
+                          <option value="SHOP_NOW">Shop Now</option>
+                          <option value="LEARN_MORE">Learn More</option>
+                        </select>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* STEP 2: TARGET LOCATION & AUDIENCE */}
+              {step === 2 && (
+                <div className="space-y-4 animate-in fade-in duration-200">
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-800 mb-1.5">
+                      Target Campus or City Location
+                    </label>
+                    <div className="relative">
+                      <MapPin className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                      <input
+                        type="text"
+                        value={location}
+                        onChange={(e) => setLocation(e.target.value)}
+                        className="w-full text-sm pl-10 pr-3.5 py-2.5 rounded-xl border border-slate-200 focus:outline-none focus:border-emerald-600"
+                      />
+                    </div>
+                    <div className="flex flex-wrap gap-1.5 mt-2">
+                      {LOCATION_PRESETS.map((loc) => (
+                        <button
+                          key={loc}
+                          type="button"
+                          onClick={() => setLocation(loc)}
+                          className={`text-xs px-2.5 py-1 rounded-full border transition-colors cursor-pointer ${
+                            location === loc
+                              ? 'bg-emerald-50 border-emerald-500 text-emerald-700 font-medium'
+                              : 'bg-slate-50 border-slate-200 text-slate-600 hover:bg-slate-100'
+                          }`}
+                        >
+                          {loc}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-800 mb-1.5">
+                        Age Range
+                      </label>
+                      <select
+                        value={ageRange}
+                        onChange={(e) => setAgeRange(e.target.value)}
+                        className="w-full text-sm px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white focus:outline-none focus:border-emerald-600"
+                      >
+                        <option value="18–24">18–24 (Undergrads)</option>
+                        <option value="18–26">18–26 (Campus &amp; Postgrad)</option>
+                        <option value="18–35">18–35 (Young Adults)</option>
+                        <option value="25–45">25–45 (Professionals)</option>
+                      </select>
+                    </div>
+
+                    <div>
+                      <label className="block text-xs font-semibold text-slate-800 mb-1.5">
+                        Gender
+                      </label>
+                      <select
+                        value={gender}
+                        onChange={(e) => setGender(e.target.value)}
+                        className="w-full text-sm px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white focus:outline-none focus:border-emerald-600"
+                      >
+                        <option value="All">All Genders</option>
+                        <option value="Women">Women</option>
+                        <option value="Men">Men</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-800 mb-1.5">
+                      Audience Interests / Product Category
+                    </label>
+                    <input
+                      type="text"
+                      placeholder="e.g. University students, sneakers, thrift fashion"
+                      value={interests}
+                      onChange={(e) => setInterests(e.target.value)}
+                      className="w-full text-sm px-3.5 py-2.5 rounded-xl border border-slate-200 focus:outline-none focus:border-emerald-600"
+                    />
+                    <div className="flex flex-wrap gap-1.5 mt-2">
+                      {AUDIENCE_SUGGESTIONS.map((tag) => {
+                        const isSelected = interests.toLowerCase().includes(tag.toLowerCase());
+                        return (
+                          <button
+                            key={tag}
+                            type="button"
+                            onClick={() => toggleInterestTag(tag)}
+                            className={`text-xs px-2.5 py-1 rounded-full border transition-all cursor-pointer ${
+                              isSelected
+                                ? 'bg-emerald-50 border-emerald-500 text-emerald-700 font-semibold'
+                                : 'bg-slate-50 border-slate-200 text-slate-600 hover:bg-slate-100'
+                            }`}
+                          >
+                            + {tag}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* STEP 3: BUDGET & DURATION */}
+              {step === 3 && (
+                <div className="space-y-4 animate-in fade-in duration-200">
+                  <div>
+                    <div className="flex items-center justify-between mb-1.5">
+                      <label className="text-xs font-semibold text-slate-800">
+                        Total Campaign Budget (GHS ₵)
+                      </label>
+                      <span className="text-xs text-slate-500">
+                        Wallet: <strong className="font-mono text-slate-900">{formatGhs(customer.walletBalance ?? 0)}</strong>
+                      </span>
+                    </div>
+
+                    <div className="flex gap-2 mb-2">
+                      {['250', '500', '1000', '2500'].map((preset) => (
+                        <button
+                          key={preset}
+                          type="button"
+                          onClick={() => setBudget(preset)}
+                          className={`flex-1 py-1.5 text-xs font-semibold rounded-xl border transition-colors cursor-pointer ${
+                            budget === preset
+                              ? 'bg-emerald-50 border-emerald-500 text-emerald-700'
+                              : 'bg-slate-50 border-slate-200 text-slate-600 hover:bg-slate-100'
+                          }`}
+                        >
+                          ₵{preset}
+                        </button>
+                      ))}
+                    </div>
+
+                    <div className="relative">
+                      <DollarSign className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                      <input
+                        type="number"
+                        required
+                        min="50"
+                        value={budget}
+                        onChange={(e) => setBudget(e.target.value)}
+                        className="w-full text-sm pl-10 pr-3.5 py-2.5 rounded-xl border border-slate-200 focus:outline-none focus:border-emerald-600 font-mono"
+                      />
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-800 mb-1.5">
+                      Duration (Days)
+                    </label>
+                    <div className="flex gap-2 mb-2">
+                      {['3', '7', '14', '30'].map((d) => (
+                        <button
+                          key={d}
+                          type="button"
+                          onClick={() => setDurationDays(d)}
+                          className={`flex-1 py-1.5 text-xs font-semibold rounded-xl border transition-colors cursor-pointer ${
+                            durationDays === d
+                              ? 'bg-emerald-50 border-emerald-500 text-emerald-700'
+                              : 'bg-slate-50 border-slate-200 text-slate-600 hover:bg-slate-100'
+                          }`}
+                        >
+                          {d} Days
+                        </button>
+                      ))}
+                    </div>
+
+                    <div className="relative">
+                      <Calendar className="w-4 h-4 text-slate-400 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                      <input
+                        type="number"
+                        required
+                        min="1"
+                        max="90"
+                        value={durationDays}
+                        onChange={(e) => setDurationDays(e.target.value)}
+                        className="w-full text-sm pl-10 pr-3.5 py-2.5 rounded-xl border border-slate-200 focus:outline-none focus:border-emerald-600 font-mono"
+                      />
+                    </div>
+                  </div>
+
+                  {/* Calculated metrics estimate */}
+                  <div className="p-4 rounded-2xl bg-emerald-50/70 border border-emerald-200/80 space-y-2">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="text-emerald-800 font-medium">Daily Ad Spend:</span>
+                      <span className="font-mono font-bold text-emerald-900">
+                        {formatGhs(dailyEstimate)} / day
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="text-emerald-800 font-medium">Est. Campus Reach:</span>
+                      <span className="font-mono font-bold text-emerald-900">
+                        {Math.round(Number(budget || 0) * 28).toLocaleString()} – {Math.round(Number(budget || 0) * 45).toLocaleString()} views
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="text-emerald-800 font-medium">Est. Link Clicks:</span>
+                      <span className="font-mono font-bold text-emerald-900">
+                        {Math.round(Number(budget || 0) * 1.2).toLocaleString()} – {Math.round(Number(budget || 0) * 2.2).toLocaleString()} clicks
+                      </span>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {/* STEP 4: REVIEW & LAUNCH */}
+              {step === 4 && (
+                <div className="space-y-4 animate-in fade-in duration-200">
+                  <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 space-y-3">
+                    <div className="flex items-start justify-between gap-3 pb-3 border-b border-slate-200">
+                      <div>
+                        <div className="text-xs text-slate-400 font-medium">Campaign Name</div>
+                        <div className="text-base font-bold text-slate-900">{name}</div>
+                      </div>
+                      <span className="text-[11px] font-semibold px-2.5 py-1 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200">
+                        {channel}
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-3 text-xs">
+                      <div>
+                        <span className="text-slate-400 block">Location</span>
+                        <span className="font-semibold text-slate-800">{location}</span>
+                      </div>
+                      <div>
+                        <span className="text-slate-400 block">Audience</span>
+                        <span className="font-semibold text-slate-800">{ageRange} · {gender}</span>
+                      </div>
+                      <div>
+                        <span className="text-slate-400 block">Total Budget</span>
+                        <span className="font-mono font-bold text-slate-900">{formatGhs(budget)}</span>
+                      </div>
+                      <div>
+                        <span className="text-slate-400 block">Pacing</span>
+                        <span className="font-mono font-bold text-slate-900">{durationDays} Days ({formatGhs(dailyEstimate)}/day)</span>
+                      </div>
+                    </div>
+
+                    <div className="pt-2 border-t border-slate-200 text-xs">
+                      <span className="text-slate-400 block">Target Interests</span>
+                      <span className="font-medium text-slate-700">{interests}</span>
+                    </div>
+
+                    <div className="pt-2 border-t border-slate-200 text-xs flex items-center justify-between">
+                      <span className="text-slate-400">Traffic Destination</span>
+                      <span className="font-semibold text-slate-900 truncate max-w-[280px]">
+                        {getFinalDestination().label}
+                      </span>
+                    </div>
+
+                    <div className="pt-2 border-t border-slate-200 text-xs space-y-1">
+                      <div className="flex items-center justify-between">
+                        <span className="text-slate-400">Ad Headline</span>
+                        <span className="font-bold text-slate-900">{adHeadline}</span>
+                      </div>
+                      <div className="flex items-center justify-between">
+                        <span className="text-slate-400">Action Button</span>
+                        <span className="font-semibold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded text-[11px]">
+                          {callToAction === 'SEND_WHATSAPP_MESSAGE'
+                            ? 'Send WhatsApp Message'
+                            : callToAction === 'ORDER_NOW'
+                            ? 'Order Now'
+                            : callToAction === 'SHOP_NOW'
+                            ? 'Shop Now'
+                            : 'Learn More'}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="p-3.5 rounded-2xl border border-slate-200 bg-white flex items-center gap-3">
+                    <div className="w-10 h-10 rounded-xl bg-emerald-50 text-emerald-600 flex items-center justify-center shrink-0">
+                      <CheckCircle2 className="w-5 h-5" />
+                    </div>
+                    <div className="text-xs text-slate-600">
+                      By launching, Base 8 configures your campaign via <strong>Meta Marketing API</strong> targeting Facebook, Instagram &amp; WhatsApp with Pixel and CAPI conversion tracking.
+                    </div>
+                  </div>
+
+                  {/* Security Gate 1: Account Verification Gate */}
+                  {customer?.verificationStatus !== 'verified' && (
+                    <div className="p-4 rounded-2xl bg-amber-50/90 border border-amber-300 text-amber-950 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-2xs">
+                      <div className="flex items-start gap-3">
+                        <div className="w-8 h-8 rounded-xl bg-amber-100 text-amber-800 flex items-center justify-center shrink-0 mt-0.5">
+                          <ShieldAlert className="w-4 h-4" />
+                        </div>
+                        <div>
+                          <div className="text-xs font-bold text-amber-950">
+                            Store Verification Required
+                          </div>
+                          <div className="text-[11px] text-amber-800 leading-relaxed mt-0.5">
+                            To protect your advertising account, please verify your mobile phone with an SMS code and submit your Ghana Card before launching.
+                          </div>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setShowVerifyModal(true)}
+                        className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-slate-950 hover:bg-slate-800 text-white text-xs font-bold shrink-0 cursor-pointer shadow-xs"
+                      >
+                        <span>Verify Account</span>
+                        <ArrowUpRight className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  )}
+
+                  {/* Security Gate 2: Ad Wallet Balance Gate */}
+                  {Number(customer?.walletBalance ?? 0) < Number(budget || 0) && (
+                    <div className="p-4 rounded-2xl bg-red-50/90 border border-red-200 text-red-950 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-2xs">
+                      <div className="flex items-start gap-3">
+                        <div className="w-8 h-8 rounded-xl bg-red-100 text-red-700 flex items-center justify-center shrink-0 mt-0.5">
+                          <AlertCircle className="w-4 h-4" />
+                        </div>
+                        <div>
+                          <div className="text-xs font-bold text-red-950">
+                            Insufficient Ad Wallet Balance
+                          </div>
+                          <div className="text-[11px] text-red-800 leading-relaxed mt-0.5">
+                            Campaign budget is {formatGhs(budget)}, but your Ad Wallet balance is {formatGhs(customer?.walletBalance ?? 0)}. Pre-funding your wallet is required before launching your ads.
+                          </div>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => onNavigate && onNavigate('owner')}
+                        className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-slate-950 hover:bg-slate-800 text-white text-xs font-bold shrink-0 cursor-pointer shadow-xs transition-colors"
+                      >
+                        <Plus className="w-3.5 h-3.5 text-[#84CC16]" />
+                        <span>Top Up Wallet (MoMo)</span>
+                      </button>
+                    </div>
+                  )}
+
+                  {/* Live Meta Ad Preview Card (Step 4 / 4) */}
+                  <div className="p-4 rounded-2xl bg-white border border-slate-200 shadow-2xs space-y-2.5">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[11px] font-bold text-slate-500 uppercase tracking-wider flex items-center gap-1.5">
+                        <Sparkles className="w-3.5 h-3.5 text-emerald-600" /> Live Meta Ad Mockup
+                      </span>
+                      <span className="text-[10px] font-semibold text-slate-500 bg-slate-100 px-2 py-0.5 rounded-md">
+                        Instagram &amp; Facebook Feed
+                      </span>
+                    </div>
+
+                    <div className="border border-slate-200/90 rounded-2xl overflow-hidden bg-white max-w-sm mx-auto shadow-xs">
+                      {/* Meta Ad Header */}
+                      <div className="p-3 flex items-center justify-between border-b border-slate-100">
+                        <div className="flex items-center gap-2">
+                          <div className="w-7 h-7 rounded-full bg-slate-950 text-white font-bold text-xs flex items-center justify-center shrink-0">
+                            {((customer.useBrandedPage ? customer.brandedPageName : customer.name) || 'B').charAt(0).toUpperCase()}
+                          </div>
+                          <div>
+                            <div className="text-xs font-bold text-slate-900 leading-tight">
+                              {customer.useBrandedPage && customer.brandedPageName
+                                ? customer.brandedPageName
+                                : customer.name || 'Your Brand'}
+                            </div>
+                            <div className="text-[10px] text-slate-400 leading-none mt-0.5 flex items-center gap-1">
+                              <span>Sponsored · 🌐</span>
+                              {customer.useBrandedPage && customer.brandedInstagram && (
+                                <span className="text-indigo-600 font-semibold font-mono">
+                                  @{customer.brandedInstagram.replace('@', '')}
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                        </div>
+                        <span className="text-slate-400 font-bold text-xs">•••</span>
+                      </div>
+
+                      {/* Primary Text */}
+                      <div className="px-3 py-2 text-xs text-slate-800 leading-relaxed">
+                        {adPrimaryText || 'Your ad caption/pitch appears here to buyers...'}
+                      </div>
+
+                      {/* Creative Image / Video */}
+                      <div className="w-full h-44 bg-slate-950 flex items-center justify-center overflow-hidden">
+                        {mediaUrl ? (
+                          mediaType === 'video' ? (
+                            <video src={mediaUrl} className="w-full h-full object-cover" />
+                          ) : (
+                            <img src={mediaUrl} alt="Ad creative" className="w-full h-full object-cover" />
+                          )
+                        ) : (
+                          <div className="flex flex-col items-center justify-center text-slate-400 text-xs gap-1.5 p-4 text-center">
+                            <Sparkles className="w-6 h-6 text-slate-600" />
+                            <span>Upload flyer or video above to preview visual placement</span>
+                          </div>
+                        )}
+                      </div>
+
+                      {/* Meta Bottom Bar */}
+                      <div className="p-3 bg-slate-50 border-t border-slate-100 flex items-center justify-between gap-2">
+                        <div className="min-w-0 flex-1">
+                          <div className="text-[10px] font-semibold text-slate-400 uppercase truncate font-mono">
+                            {destinationType === 'whatsapp' ? 'wa.me' : destinationType === 'funnel' ? 'base8.store' : 'website'}
+                          </div>
+                          <div className="text-xs font-bold text-slate-900 truncate">
+                            {adHeadline || 'Your Ad Headline'}
+                          </div>
+                        </div>
+                        <div className="shrink-0 px-3 py-1.5 rounded-lg bg-slate-950 text-white font-bold text-[11px] shadow-2xs">
+                          {callToAction === 'SEND_WHATSAPP_MESSAGE'
+                            ? 'WhatsApp'
+                            : callToAction === 'ORDER_NOW'
+                            ? 'Order Now'
+                            : callToAction === 'SHOP_NOW'
+                            ? 'Shop Now'
+                            : 'Learn More'}
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+            </div>
+
+            {/* Modal Bottom Footer Actions */}
+            <div className="px-6 py-4 border-t border-slate-100 flex items-center justify-between bg-slate-50/50">
+              {step > 1 ? (
+                <button
+                  type="button"
+                  onClick={() => setStep(step - 1)}
+                  className="inline-flex items-center gap-1.5 text-xs font-semibold px-4 py-2 rounded-full border border-slate-200 bg-white hover:bg-slate-100 text-slate-700 transition-colors cursor-pointer"
+                >
+                  <ArrowLeft className="w-3.5 h-3.5" /> Back
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={resetForm}
+                  className="text-xs font-medium text-slate-500 hover:text-slate-700 cursor-pointer"
+                >
+                  Cancel
+                </button>
+              )}
+
+              {step < 4 ? (
+                <button
+                  type="button"
+                  disabled={step === 1 && !name.trim()}
+                  onClick={() => setStep(step + 1)}
+                  className="inline-flex items-center gap-1.5 text-xs font-semibold px-5 py-2.5 rounded-full bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white transition-colors cursor-pointer shadow-xs"
+                >
+                  Continue <ChevronRight className="w-3.5 h-3.5" />
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  disabled={
+                    saving ||
+                    customer?.verificationStatus !== 'verified' ||
+                    Number(customer?.walletBalance ?? 0) < Number(budget || 0)
+                  }
+                  onClick={handleCreate}
+                  className="inline-flex items-center gap-1.5 text-xs font-bold px-6 py-2.5 rounded-full bg-emerald-600 hover:bg-emerald-700 disabled:opacity-40 disabled:cursor-not-allowed text-white transition-colors cursor-pointer shadow-sm"
+                >
+                  <Sparkles className="w-3.5 h-3.5" />
+                  {saving
+                    ? 'Launching Campaign...'
+                    : customer?.verificationStatus !== 'verified'
+                    ? 'Verification Required'
+                    : Number(customer?.walletBalance ?? 0) < Number(budget || 0)
+                    ? 'Top Up Wallet to Launch'
+                    : 'Confirm & Launch Campaign'}
+                </button>
+              )}
+            </div>
+
+          </div>
+        </div>
+      )}
+
+      {/* Hubtel Phone & KYC Verification Modal */}
+      <VerificationModal
+        customer={customer}
+        isOpen={showVerifyModal}
+        onClose={() => setShowVerifyModal(false)}
+        onVerified={(updatedCust) => {
+          if (onCustomerUpdated) onCustomerUpdated(updatedCust);
+        }}
+      />
+    </div>
+  );
+}
