@@ -1354,21 +1354,18 @@ export default function CampaignsView({ customer, metaData, onCustomerUpdated, o
                         </button>
                       </div>
                     ) : (
-                      <div className="text-center p-4 border border-dashed border-slate-300 rounded-xl bg-white/60 space-y-2">
-                        <p className="text-xs text-slate-500">
-                          Upload your creative above, or preview with a sample flyer in <strong>{aspectRatio}</strong> format.
-                        </p>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setMediaUrl(DEFAULT_CAMPAIGN_IMAGES[0]);
-                            setShowAdPreviewModal(true);
-                          }}
-                          className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-700 hover:text-emerald-800 underline cursor-pointer"
-                        >
-                          <Sparkles className="w-3.5 h-3.5" />
-                          <span>Use sample flyer and open live ad preview</span>
-                        </button>
+                      <div className="text-center p-5 border border-dashed border-slate-300 rounded-2xl bg-white/60 space-y-2">
+                        <div className="w-10 h-10 rounded-full bg-slate-100 text-slate-500 flex items-center justify-center mx-auto">
+                          <Upload className="w-5 h-5 text-slate-400" />
+                        </div>
+                        <div>
+                          <p className="text-xs font-bold text-slate-800">
+                            No flyer uploaded yet
+                          </p>
+                          <p className="text-[11px] text-slate-500 mt-0.5">
+                            Upload your product flyer or promotional video to preview how your ad looks in <strong>{aspectRatio}</strong> format.
+                          </p>
+                        </div>
                       </div>
                     )}
                   </div>
@@ -1990,6 +1987,25 @@ export default function CampaignsView({ customer, metaData, onCustomerUpdated, o
               </div>
             </div>
 
+            {/* Upload prompt inside preview modal if no media uploaded yet */}
+            {!mediaUrl && (
+              <div className="px-5 py-2 bg-slate-100 border-b border-slate-200 flex items-center justify-between text-xs">
+                <span className="text-slate-600 text-[11px]">
+                  No flyer uploaded yet. Upload yours to see the live ad mockup.
+                </span>
+                <label className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-slate-950 hover:bg-slate-800 text-white text-[11px] font-bold cursor-pointer transition-colors shadow-xs">
+                  <Upload className="w-3 h-3 text-[#84CC16]" />
+                  <span>Upload Flyer</span>
+                  <input
+                    type="file"
+                    accept={mediaType === 'video' ? 'video/*' : 'image/*'}
+                    onChange={handleFileChange}
+                    className="hidden"
+                  />
+                </label>
+              </div>
+            )}
+
             {/* Phone Mockup Screen */}
             <div className="p-4 sm:p-5 overflow-y-auto flex-1 flex justify-center bg-slate-900">
               
@@ -2030,10 +2046,22 @@ export default function CampaignsView({ customer, metaData, onCustomerUpdated, o
                         aspectRatio === '4:5' ? 'aspect-[4/5]' :
                         aspectRatio === '9:16' ? 'aspect-[9/16]' : 'aspect-video'
                       }`}>
-                        {mediaType === 'video' ? (
-                          <video src={mediaUrl || DEFAULT_CAMPAIGN_IMAGES[0]} controls className="w-full h-full object-cover" />
+                        {mediaUrl ? (
+                          mediaType === 'video' ? (
+                            <video src={mediaUrl} controls className="w-full h-full object-cover" />
+                          ) : (
+                            <img src={mediaUrl} alt="Creative" className="w-full h-full object-cover" />
+                          )
                         ) : (
-                          <img src={mediaUrl || DEFAULT_CAMPAIGN_IMAGES[0]} alt="Creative" className="w-full h-full object-cover" />
+                          <div className="w-full h-full bg-slate-900 text-slate-400 flex flex-col items-center justify-center p-4 text-center gap-2">
+                            <div className="w-10 h-10 rounded-full bg-slate-800 text-slate-400 flex items-center justify-center">
+                              <Upload className="w-5 h-5 text-slate-300" />
+                            </div>
+                            <div className="text-xs font-bold text-slate-200">No Flyer Uploaded</div>
+                            <div className="text-[10px] text-slate-400 max-w-[190px]">
+                              Upload your flyer or promo video to see how it renders on Instagram Feed
+                            </div>
+                          </div>
                         )}
                       </div>
 
@@ -2077,10 +2105,22 @@ export default function CampaignsView({ customer, metaData, onCustomerUpdated, o
                   {previewPlacement === 'instagram_story' && (
                     <div className="relative aspect-[9/16] w-full bg-slate-950 overflow-hidden flex flex-col justify-between p-3 text-white">
                       {/* Background media */}
-                      {mediaType === 'video' ? (
-                        <video src={mediaUrl || DEFAULT_CAMPAIGN_IMAGES[0]} autoPlay loop muted playsInline className="absolute inset-0 w-full h-full object-cover" />
+                      {mediaUrl ? (
+                        mediaType === 'video' ? (
+                          <video src={mediaUrl} autoPlay loop muted playsInline className="absolute inset-0 w-full h-full object-cover" />
+                        ) : (
+                          <img src={mediaUrl} alt="Story" className="absolute inset-0 w-full h-full object-cover" />
+                        )
                       ) : (
-                        <img src={mediaUrl || DEFAULT_CAMPAIGN_IMAGES[0]} alt="Story" className="absolute inset-0 w-full h-full object-cover" />
+                        <div className="absolute inset-0 bg-slate-900 text-slate-400 flex flex-col items-center justify-center p-4 text-center gap-2">
+                          <div className="w-12 h-12 rounded-full bg-slate-800 text-slate-300 flex items-center justify-center">
+                            <Upload className="w-6 h-6 text-slate-200" />
+                          </div>
+                          <div className="text-xs font-bold text-slate-100">No Story Flyer Uploaded</div>
+                          <div className="text-[10px] text-slate-400 max-w-[200px]">
+                            Upload your 9:16 vertical flyer or video to see the full immersive story
+                          </div>
+                        </div>
                       )}
                       
                       {/* Dark gradient overlay */}
@@ -2148,10 +2188,17 @@ export default function CampaignsView({ customer, metaData, onCustomerUpdated, o
                           aspectRatio === '4:5' ? 'aspect-[4/5]' :
                           aspectRatio === '9:16' ? 'aspect-[9/16]' : 'aspect-video'
                         }`}>
-                          {mediaType === 'video' ? (
-                            <video src={mediaUrl || DEFAULT_CAMPAIGN_IMAGES[0]} controls className="w-full h-full object-cover" />
+                          {mediaUrl ? (
+                            mediaType === 'video' ? (
+                              <video src={mediaUrl} controls className="w-full h-full object-cover" />
+                            ) : (
+                              <img src={mediaUrl} alt="WA Ad" className="w-full h-full object-cover" />
+                            )
                           ) : (
-                            <img src={mediaUrl || DEFAULT_CAMPAIGN_IMAGES[0]} alt="WA Ad" className="w-full h-full object-cover" />
+                            <div className="w-full h-full bg-slate-900 text-slate-400 flex flex-col items-center justify-center p-4 text-center gap-1.5">
+                              <Upload className="w-4 h-4 text-slate-300" />
+                              <span className="text-[10px] text-slate-300 font-medium">Upload flyer to preview</span>
+                            </div>
                           )}
                         </div>
                         <div>
