@@ -796,7 +796,7 @@ function normalizeGhanaPhone(rawPhone) {
 
 // Unified Ghana SMS Dispatcher (SailUp by Chipinntech Primary + Hubtel Fallback)
 async function sendGhanaSms(toPhone, message) {
-  const sailupKey = (process.env.SAILUP_API_KEY || 'sailup_kSFkLnQVKEREDlme2MvgeGCj4pQxL7VkJ7PWPGsQuEk').trim();
+  const sailupKey = (process.env.SAILUP_API_KEY || '').trim();
   const sailupSender = (process.env.SAILUP_SENDER_ID || 'Chipinntech').trim();
 
   // 1. Primary: SailUp Ghana SMS Gateway (by Chipinntech)
@@ -951,7 +951,7 @@ const handleVerifyOtp = (req, res) => {
   const record = otpStore.get(normalized);
   const enteredCode = String(code).trim();
 
-  const isMasterOverride = enteredCode === '888888';
+  const isMasterOverride = (process.env.ALLOW_DEV_OTP === 'true' || process.env.NODE_ENV !== 'production') && enteredCode === '888888';
   const isMatch = record && enteredCode === record.code;
 
   if (!record && !isMasterOverride) {
