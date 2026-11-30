@@ -451,7 +451,7 @@ export default function BusinessOwnerView({
             <Plus className="w-3.5 h-3.5" /> New Campaign
           </button>
 
-          {/* Business Verification Badge */}
+          {/* Business Verification Badge (Optional) */}
           {customer?.verificationStatus === 'verified' ? (
             <button
               type="button"
@@ -466,11 +466,11 @@ export default function BusinessOwnerView({
             <button
               type="button"
               onClick={() => setShowVerificationModal(true)}
-              className="inline-flex items-center gap-1.5 text-xs font-bold px-3 py-1.5 rounded-xl bg-amber-50 hover:bg-amber-100 border border-amber-300 text-amber-900 transition-colors cursor-pointer shadow-2xs"
-              title="Verify your phone and Ghana Card to unlock ad campaigns"
+              className="inline-flex items-center gap-1.5 text-xs font-semibold px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 border border-slate-200 text-slate-700 transition-colors cursor-pointer shadow-2xs"
+              title="Tap to verify phone and Ghana Card (Optional badge)"
             >
-              <ShieldAlert className="w-4 h-4 text-amber-600" />
-              <span>Verify Business</span>
+              <ShieldCheck className="w-4 h-4 text-slate-400" />
+              <span>Verify Store</span>
             </button>
           )}
         </div>

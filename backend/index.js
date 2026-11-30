@@ -1012,16 +1012,8 @@ app.post('/api/customers/:id/campaigns', async (req, res) => {
     return res.status(400).json({ error: 'Campaign name is required.' });
   }
 
-  // Security Gate 1: Account Verification via Hubtel & Ghana Card
+  // Payment Gate: Pre-Funded Ad Wallet Balance must cover campaign budget
   const customer = db.customers[idx];
-  if (customer.verificationStatus !== 'verified') {
-    return res.status(403).json({
-      error: 'Account Verification Required: You must verify your phone via Hubtel OTP and provide your Ghana Card before launching live Meta campaigns.',
-      code: 'VERIFICATION_REQUIRED',
-    });
-  }
-
-  // Security Gate 2: Pre-Funded Ad Wallet Balance
   const walletBal = Number(customer.walletBalance || 0);
   const campBudget = Number(budget || 500);
   if (walletBal < campBudget) {

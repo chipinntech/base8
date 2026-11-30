@@ -75,15 +75,10 @@ function MainApp() {
     return () => window.removeEventListener('popstate', onPop);
   }, []);
 
-  // Auto-pop verification modal right after signup
+  // Verification is optional - merchants can click verify badge anytime without forced popup
   useEffect(() => {
-    if (route.type !== 'dashboard' || !user) return;
-    const shouldVerify = sessionStorage.getItem('base8_show_verification');
-    if (shouldVerify === 'true') {
-      sessionStorage.removeItem('base8_show_verification');
-      setShowVerificationModal(true);
-    }
-  }, [route.type, user]);
+    sessionStorage.removeItem('base8_show_verification');
+  }, []);
 
   // Fetch strictly the authenticated user's workspace customers list
   useEffect(() => {

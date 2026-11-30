@@ -1553,29 +1553,29 @@ export default function CampaignsView({ customer, metaData, onCustomerUpdated, o
                     </div>
                   </div>
 
-                  {/* Security Gate 1: Account Verification Gate */}
+                  {/* Optional Store Verification Banner */}
                   {customer?.verificationStatus !== 'verified' && (
-                    <div className="p-4 rounded-2xl bg-amber-50/90 border border-amber-300 text-amber-950 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-2xs">
+                    <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 text-slate-900 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-2xs">
                       <div className="flex items-start gap-3">
-                        <div className="w-8 h-8 rounded-xl bg-amber-100 text-amber-800 flex items-center justify-center shrink-0 mt-0.5">
-                          <ShieldAlert className="w-4 h-4" />
+                        <div className="w-8 h-8 rounded-xl bg-slate-100 text-slate-700 flex items-center justify-center shrink-0 mt-0.5">
+                          <ShieldCheck className="w-4 h-4 text-emerald-600" />
                         </div>
                         <div>
-                          <div className="text-xs font-bold text-amber-950">
-                            Store Verification Required
+                          <div className="text-xs font-bold text-slate-900">
+                            Merchant Verification (Optional)
                           </div>
-                          <div className="text-[11px] text-amber-800 leading-relaxed mt-0.5">
-                            To protect your advertising account, please verify your mobile phone with an SMS code and submit your Ghana Card before launching.
+                          <div className="text-[11px] text-slate-600 leading-relaxed mt-0.5">
+                            Verify your store identity with a Ghana Card anytime to display a trusted blue badge on your live storefront funnels.
                           </div>
                         </div>
                       </div>
                       <button
                         type="button"
                         onClick={() => setShowVerifyModal(true)}
-                        className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-slate-950 hover:bg-slate-800 text-white text-xs font-bold shrink-0 cursor-pointer shadow-xs"
+                        className="inline-flex items-center justify-center gap-1.5 px-3.5 py-1.5 rounded-xl bg-white hover:bg-slate-100 border border-slate-300 text-slate-900 text-xs font-semibold shrink-0 cursor-pointer shadow-2xs"
                       >
-                        <span>Verify Account</span>
-                        <ArrowUpRight className="w-3.5 h-3.5" />
+                        <span>Verify Store</span>
+                        <ArrowUpRight className="w-3.5 h-3.5 text-slate-500" />
                       </button>
                     </div>
                   )}
@@ -1726,7 +1726,6 @@ export default function CampaignsView({ customer, metaData, onCustomerUpdated, o
                   type="button"
                   disabled={
                     saving ||
-                    customer?.verificationStatus !== 'verified' ||
                     Number(customer?.walletBalance ?? 0) < Number(budget || 0)
                   }
                   onClick={handleCreate}
@@ -1735,8 +1734,6 @@ export default function CampaignsView({ customer, metaData, onCustomerUpdated, o
                   <Sparkles className="w-3.5 h-3.5" />
                   {saving
                     ? 'Launching Campaign...'
-                    : customer?.verificationStatus !== 'verified'
-                    ? 'Verification Required'
                     : Number(customer?.walletBalance ?? 0) < Number(budget || 0)
                     ? 'Top Up Wallet to Launch'
                     : 'Confirm & Launch Campaign'}
