@@ -813,15 +813,10 @@ async function sendHubtelSms(toPhone, message) {
 
     return { success: true, data };
   } catch (err) {
-    // Attempt 2: Hubtel SMS GET query parameters fallback (Handles accounts that reject JSON bodies)
+    // Attempt 2: Official Hubtel SMS GET query parameters fallback
     try {
-      const getUrl = `https://sms.hubtel.com/v1/messages/send?From=${encodeURIComponent(cleanSenderId)}&To=${encodeURIComponent(toPhone)}&Content=${encodeURIComponent(message)}`;
-      const getRes = await fetch(getUrl, {
-        method: 'GET',
-        headers: {
-          Authorization: `Basic ${basicAuth}`,
-        },
-      });
+      const getUrl = `https://sms.hubtel.com/v1/messages/send?clientid=${encodeURIComponent(clientId.trim())}&clientsecret=${encodeURIComponent(clientSecret.trim())}&from=${encodeURIComponent(cleanSenderId)}&to=${encodeURIComponent(toPhone)}&content=${encodeURIComponent(message)}`;
+      const getRes = await fetch(getUrl, { method: 'GET' });
       const getData = await getRes.json().catch(() => ({}));
       if (getRes.ok && (getData.status === 0 || getData.messageId || getData.status === 'success')) {
         return { success: true, data: getData };
@@ -878,15 +873,22 @@ app.post('/api/verify/hubtel/send-otp', async (req, res) => {
       devCode: smsRes.devMode ? code : undefined,
     });
   } catch (err) {
-    console.error('[Hubtel SMS Notice]:', err.message);
-    // If Hubtel SMS delivery fails (e.g., Sender ID not yet approved by NCA or 0 SMS credits),
-    // provide the code as a fallback so the merchant is never blocked from finishing verification!
-    res.json({
-      success: true,
-      phone: normalized,
-      message: `Verification code ready: ${code} (Hubtel Notice: ${err.message})`,
-      devMode: true,
-      devCode: code,
+    console.error('[Hubtel SMS Error]:', err.message);
+
+    // If explicit dev mode is enabled, provide the code as a testing bypass
+    if (process.env.ALLOW_DEV_OTP === 'true' || process.env.NODE_ENV !== 'production') {
+      return res.json({
+        success: true,
+        phone: normalized,
+        message: `[Dev Mode] Verification code: ${code}`,
+        devMode: true,
+        devCode: code,
+      });
+    }
+
+    // In production, return a clean customer-facing error message
+    return res.status(400).json({
+      error: 'SMS delivery failed. Please ensure your phone number is correct, or check your Hubtel Sender ID and SMS balance.',
     });
   }
 });
