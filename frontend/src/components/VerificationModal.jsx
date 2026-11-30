@@ -154,10 +154,10 @@ export default function VerificationModal({ customer, isOpen, onClose, onVerifie
             </div>
             <div>
               <h3 className="text-sm font-bold text-slate-950">
-                Store &amp; Advertising Verification
+                Store Verification (Optional)
               </h3>
               <p className="text-[11px] text-slate-500">
-                Official SMS &amp; Ghana Card Identity Verification
+                Verify via Mobile Phone OR Ghana Card (Either qualifies)
               </p>
             </div>
           </div>
@@ -223,7 +223,7 @@ export default function VerificationModal({ customer, isOpen, onClose, onVerifie
                     : 'text-slate-500 hover:text-slate-800'
                 }`}
               >
-                1. SMS Phone Code
+                1. Phone Code (SMS)
               </button>
               <button
                 type="button"
@@ -234,7 +234,7 @@ export default function VerificationModal({ customer, isOpen, onClose, onVerifie
                     : 'text-slate-500 hover:text-slate-800'
                 }`}
               >
-                2. Ghana Card &amp; Store
+                2. Ghana Card (ID)
               </button>
             </div>
 

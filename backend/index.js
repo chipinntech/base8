@@ -693,16 +693,12 @@ app.post('/api/wallet/paystack/verify', async (req, res) => {
     return res.status(409).json({ error: 'This payment reference has already been credited.' });
   }
 
-  // 2. Reject simulated references in production
-  if (process.env.NODE_ENV === 'production' && String(reference).startsWith('B8-MOMO-')) {
-    return res.status(400).json({ error: 'Live Paystack verification is required in production.' });
-  }
-
   let verifiedAmount = Number(amountGhs || 0);
   const secretKey = process.env.PAYSTACK_SECRET_KEY;
   const isConfigured = secretKey && secretKey.startsWith('sk_');
 
-  if (isConfigured && !reference.startsWith('B8-MOMO-')) {
+  // 2. Real Paystack verification when live keys are configured
+  if (isConfigured && !String(reference).startsWith('B8-MOMO-')) {
     try {
       const verifyRes = await fetch(`https://api.paystack.co/transaction/verify/${encodeURIComponent(reference)}`, {
         headers: { Authorization: `Bearer ${secretKey}` },
@@ -715,6 +711,13 @@ app.post('/api/wallet/paystack/verify', async (req, res) => {
     } catch (err) {
       return res.status(500).json({ error: `Verification network error: ${err.message}` });
     }
+  } else if (isConfigured && String(reference).startsWith('B8-MOMO-')) {
+    return res.status(400).json({
+      error: 'Live Paystack verification is required. Please complete payment through the Paystack popup.',
+    });
+  } else {
+    // In test/demo mode (before live Paystack keys are set on Render), allow deposit to proceed
+    console.log(`[DEMO WALLET TOPUP] Crediting GH₵ ${verifiedAmount} to customer ${customerId}`);
   }
 
   if (verifiedAmount <= 0) {
@@ -927,11 +930,7 @@ app.post('/api/verify/hubtel/verify-otp', (req, res) => {
   if (idx !== -1) {
     db.customers[idx].phoneVerified = true;
     db.customers[idx].verifiedPhone = normalized;
-    if (db.customers[idx].ghanaCardNumber) {
-      db.customers[idx].verificationStatus = 'verified';
-    } else {
-      db.customers[idx].verificationStatus = 'phone_verified';
-    }
+    db.customers[idx].verificationStatus = 'verified'; // Phone verification qualifies as verified
     writeDb(db);
   }
 
@@ -967,12 +966,8 @@ app.post('/api/verify/submit-kyc', (req, res) => {
   if (city) customer.city = String(city).trim();
   if (shopAddress) customer.shopAddress = String(shopAddress).trim();
 
-  // If phone is already verified via Hubtel, mark fully verified
-  if (customer.phoneVerified) {
-    customer.verificationStatus = 'verified';
-  } else {
-    customer.verificationStatus = 'kyc_submitted';
-  }
+  // Ghana Card submission immediately qualifies the merchant as verified
+  customer.verificationStatus = 'verified';
   customer.verifiedAt = new Date().toISOString();
 
   writeDb(db);
