@@ -153,11 +153,16 @@ export default function VerificationModal({ customer, isOpen, onClose, onVerifie
               <ShieldCheck className="w-5 h-5" />
             </div>
             <div>
-              <h3 className="text-sm font-bold text-slate-950">
-                Store Verification (Optional)
-              </h3>
+              <div className="flex items-center gap-1.5">
+                <h3 className="text-sm font-bold text-slate-950">
+                  Store Verification
+                </h3>
+                <span className="text-[10px] font-bold text-emerald-800 bg-emerald-50 px-2 py-0.2 rounded border border-emerald-200">
+                  Base 8 Growth
+                </span>
+              </div>
               <p className="text-[11px] text-slate-500">
-                Verify via Mobile Phone OR Ghana Card (Either qualifies)
+                Official SMS by Chipinntech • Mobile Phone OR Ghana Card
               </p>
             </div>
           </div>

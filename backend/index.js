@@ -794,50 +794,49 @@ function normalizeGhanaPhone(rawPhone) {
   return digits;
 }
 
-// Unified Ghana SMS Dispatcher (SasuSync Primary + Hubtel Fallback)
+// Unified Ghana SMS Dispatcher (SailUp by Chipinntech Primary + Hubtel Fallback)
 async function sendGhanaSms(toPhone, message) {
-  const sasusyncKey = (process.env.SASUSYNC_API_KEY || 'ss_80de0ad968d309b05c280eef73b0a2fc9a628bebf9ed24ab90fc7f84485e3b62').trim();
-  const sasusyncSender = (process.env.SASUSYNC_SENDER_ID || 'Base 16').trim();
+  const sailupKey = (process.env.SAILUP_API_KEY || 'sailup_kSFkLnQVKEREDlme2MvgeGCj4pQxL7VkJ7PWPGsQuEk').trim();
+  const sailupSender = (process.env.SAILUP_SENDER_ID || 'Chipinntech').trim();
 
-  // 1. Primary: SasuSync Ghana SMS Gateway
-  if (sasusyncKey && sasusyncKey.startsWith('ss_')) {
+  // 1. Primary: SailUp Ghana SMS Gateway (by Chipinntech)
+  if (sailupKey && sailupKey.startsWith('sailup_')) {
     try {
-      const response = await fetch('https://sms.sasusync.com/api/v1/send', {
+      // SailUp delivers cleanly to 10-digit local or international format
+      const localPhone = toPhone.startsWith('233') && toPhone.length === 12 ? ('0' + toPhone.slice(3)) : toPhone;
+      const response = await fetch('https://api.sailup.io/v1/sms/', {
         method: 'POST',
         headers: {
+          Authorization: `Bearer ${sailupKey}`,
           'Content-Type': 'application/json',
-          'X-API-Key': sasusyncKey,
         },
         body: JSON.stringify({
-          sender: sasusyncSender,
-          recipients: [toPhone],
-          message,
+          from: sailupSender,
+          to: [localPhone],
+          body: message,
         }),
       });
 
       const data = await response.json().catch(() => ({}));
-      if (response.ok && data.success) {
-        console.log(`[SasuSync SMS Delivered] To: ${toPhone}, Job: ${data.data?.job_id || 'OK'}`);
-        return { success: true, gateway: 'sasusync', data };
+      if ((response.ok || response.status === 202) && (data.count > 0 || (Array.isArray(data.messages) && data.messages.length > 0))) {
+        console.log(`[SailUp SMS Delivered] To: ${localPhone}, ID: ${data.messages?.[0]?.id || 'OK'}`);
+        return { success: true, gateway: 'sailup', data };
       }
 
-      console.warn('[SasuSync Response Notice]:', response.status, data);
-      if (data.detail && !data.detail.includes('not an approved sender')) {
-        throw new Error(data.detail);
-      }
-    } catch (sasuErr) {
-      console.warn('[SasuSync Error, attempting secondary fallback]:', sasuErr.message);
+      console.warn('[SailUp Response Notice]:', response.status, data);
+    } catch (sailErr) {
+      console.warn('[SailUp Error, attempting secondary fallback]:', sailErr.message);
     }
   }
 
   // 2. Secondary Fallback: Hubtel Ghana SMS
   const hubtelId = process.env.HUBTEL_CLIENT_ID;
   const hubtelSecret = process.env.HUBTEL_CLIENT_SECRET;
-  const rawSenderId = process.env.HUBTEL_SENDER_ID || 'Base 16';
+  const rawSenderId = process.env.HUBTEL_SENDER_ID || 'Chipinntech';
 
   if (hubtelId && hubtelSecret) {
     try {
-      const cleanSenderId = String(rawSenderId).replace(/[^a-zA-Z0-9]/g, '').slice(0, 11) || 'Base8';
+      const cleanSenderId = String(rawSenderId).replace(/[^a-zA-Z0-9]/g, '').slice(0, 11) || 'Chipinntech';
       const basicAuth = Buffer.from(`${hubtelId.trim()}:${hubtelSecret.trim()}`).toString('base64');
       const response = await fetch('https://sms.hubtel.com/v1/messages/send', {
         method: 'POST',
@@ -862,18 +861,18 @@ async function sendGhanaSms(toPhone, message) {
   }
 
   // 3. Dev / Mock Fallback if no credentials available
-  if (!sasusyncKey && (!hubtelId || !hubtelSecret)) {
+  if (!sailupKey && (!hubtelId || !hubtelSecret)) {
     console.log(`[DEV MODE SMS] Mock SMS to ${toPhone}: "${message}"`);
     return { success: true, devMode: true };
   }
 
-  return { success: true, gateway: 'sasusync_queued' };
+  return { success: true, gateway: 'sailup_queued' };
 }
 
 // Backwards compatibility alias
 const sendHubtelSms = sendGhanaSms;
 
-// 1. Send 6-Digit OTP to Ghana Mobile (SasuSync)
+// 1. Send 6-Digit OTP to Ghana Mobile (SailUp by Chipinntech)
 const handleSendOtp = async (req, res) => {
   const { customerId, phone } = req.body || {};
   if (!phone) {
@@ -906,7 +905,7 @@ const handleSendOtp = async (req, res) => {
   try {
     const smsRes = await sendGhanaSms(
       normalized,
-      `Your Base8 verification code is: ${code}. Valid for 15 minutes. Do not share this code.`
+      `[Base 8 Growth by Chipinn] Your verification code is: ${code}. Valid for 15 minutes. Do not share this code.`
     );
 
     res.json({
