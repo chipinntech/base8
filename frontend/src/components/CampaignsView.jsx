@@ -1696,15 +1696,6 @@ export default function CampaignsView({ customer, metaData, onCustomerUpdated, o
                     </div>
                   </div>
 
-                  <div className="p-3.5 rounded-2xl border border-slate-200 bg-white flex items-center gap-3">
-                    <div className="w-10 h-10 rounded-xl bg-emerald-50 text-emerald-600 flex items-center justify-center shrink-0">
-                      <CheckCircle2 className="w-5 h-5" />
-                    </div>
-                    <div className="text-xs text-slate-600">
-                      By launching, Base 8 configures your campaign via <strong>Meta Marketing API</strong> targeting Facebook, Instagram &amp; WhatsApp with Pixel and CAPI conversion tracking.
-                    </div>
-                  </div>
-
                   {/* Optional Store Verification Banner */}
                   {customer?.verificationStatus !== 'verified' && (
                     <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 text-slate-900 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-2xs">
