@@ -905,7 +905,7 @@ const handleSendOtp = async (req, res) => {
   try {
     const smsRes = await sendGhanaSms(
       normalized,
-      `[Base 8 Growth by Chipinn] Your verification code is: ${code}. Valid for 15 minutes. Do not share this code.`
+      `[Base 8 Growth] Your verification code is: ${code}. Valid for 15 minutes. Do not share this code.`
     );
 
     res.json({

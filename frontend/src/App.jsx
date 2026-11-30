@@ -248,14 +248,9 @@ function MainApp() {
             className="cursor-pointer hover:opacity-90 transition-opacity flex items-center gap-2.5"
           >
             <Base8Logo size={32} theme="dark" />
-            <div className="flex flex-col items-start leading-tight">
-              <span className="text-xs font-black tracking-wider uppercase text-white flex items-center gap-1">
-                Base 8 <span className="text-[#84CC16]">Growth</span>
-              </span>
-              <span className="text-[9px] font-mono text-slate-400">
-                by Chipinntech
-              </span>
-            </div>
+            <span className="text-[10px] font-mono font-black tracking-widest uppercase px-2 py-0.5 rounded bg-[#84CC16] text-black border border-black shadow-xs transform -skew-x-6">
+              ENGINE
+            </span>
           </button>
           <button
             type="button"
@@ -433,20 +428,9 @@ function MainApp() {
                 <Menu className="w-4 h-4" />
               </button>
 
-              <div className="flex items-center gap-2">
-                <div className="flex items-center gap-1.5">
-                  <span className="text-xs font-black tracking-wider uppercase text-slate-900">
-                    Base 8 <span className="text-emerald-600 font-extrabold">Growth</span>
-                  </span>
-                  <span className="text-[10px] font-mono text-slate-500 bg-slate-100 px-2 py-0.5 rounded-full border border-slate-200 hidden sm:inline">
-                    by Chipinntech
-                  </span>
-                </div>
-                <span className="text-slate-300 hidden sm:inline">/</span>
-                <span className="text-xs font-bold text-slate-700 truncate max-w-[150px] hidden sm:inline">
-                  {activeCustomer?.name || 'Store Dashboard'}
-                </span>
-                <span className="hidden md:inline-flex items-center gap-1 text-[10px] font-mono px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200">
+              <div className="hidden sm:flex items-center gap-2">
+                <span className="text-xs font-bold text-slate-900">{activeCustomer?.name || 'Store Dashboard'}</span>
+                <span className="inline-flex items-center gap-1 text-[10px] font-mono px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200">
                   <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
                   Andromeda AI Active
                 </span>
