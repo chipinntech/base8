@@ -129,6 +129,36 @@ function MainApp() {
     }
   }, [route.type, user, activeCustomerId, loadCustomerData]);
 
+  // Handle return from Paystack hosted checkout callback (e.g. ?reference=T12345&trxref=T12345)
+  useEffect(() => {
+    if (route.type !== 'dashboard' || !activeCustomerId) return;
+    const params = new URLSearchParams(window.location.search || '');
+    const reference = params.get('reference') || params.get('trxref');
+    if (!reference) return;
+
+    // Cleanly remove reference from URL bar so it doesn't re-trigger on refresh
+    window.history.replaceState({}, '', window.location.pathname);
+
+    apiFetch('/api/wallet/paystack/verify', {
+      method: 'POST',
+      body: JSON.stringify({
+        reference,
+        customerId: activeCustomerId,
+      }),
+    })
+      .then((res) => {
+        if (res.customer) {
+          setCustomers((prev) =>
+            prev.map((c) => (c.id === res.customer.id ? res.customer : c))
+          );
+        }
+        loadCustomerData(activeCustomerId);
+      })
+      .catch((err) => {
+        console.warn('[Paystack Callback Verification]:', err.message);
+      });
+  }, [route.type, activeCustomerId, loadCustomerData]);
+
   async function handleLogout() {
     await signOut();
     navigate('/');

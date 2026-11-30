@@ -102,7 +102,7 @@ app.post('/api/auth/login', async (req, res) => {
           writeDb(db);
         }
       }
-    } catch {}
+    } catch { }
   }
 
   if (user) {
@@ -546,15 +546,15 @@ app.patch('/api/customers/:id', (req, res) => {
     ...(body.clearMetaToken ? { metaAccessToken: '' } : {}),
     ...(body.funnel
       ? {
-          funnel: {
-            ...current.funnel,
-            ...body.funnel,
-            priceGhs:
-              body.funnel.priceGhs !== undefined
-                ? Number(body.funnel.priceGhs)
-                : current.funnel.priceGhs,
-          },
-        }
+        funnel: {
+          ...current.funnel,
+          ...body.funnel,
+          priceGhs:
+            body.funnel.priceGhs !== undefined
+              ? Number(body.funnel.priceGhs)
+              : current.funnel.priceGhs,
+        },
+      }
       : {}),
   };
 
@@ -603,7 +603,7 @@ app.post('/api/customers/:id/topup', (req, res) => {
   res.json({ customer: sanitizeCustomer(db.customers[idx]), transaction: tx });
 });
 
-// Paystack Ghana MoMo & Card Payment Gateway Integration
+// Paystack Ghana MoMo & Card Payment Gateway Integration (Official Real Money Only)
 app.post('/api/wallet/paystack/initialize', async (req, res) => {
   const { customerId, amountGhs, method, phone, email } = req.body || {};
   const amt = Number(amountGhs || 0);
@@ -617,60 +617,66 @@ app.post('/api/wallet/paystack/initialize', async (req, res) => {
     return res.status(404).json({ error: 'Customer not found.' });
   }
 
-  const secretKey = process.env.PAYSTACK_SECRET_KEY;
-  const isConfigured = secretKey && secretKey.startsWith('sk_');
-
-  // If live Paystack key is set, initiate real Paystack transaction
-  if (isConfigured) {
-    try {
-      const paystackRes = await fetch('https://api.paystack.co/transaction/initialize', {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${secretKey}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          amount: Math.round(amt * 100), // in pesewas
-          email: email || customer.contactName || `${(phone || customer.whatsappNumber || 'merchant').replace(/\D/g, '')}@base8.store`,
-          currency: 'GHS',
-          channels: method === 'Visa / Mastercard' ? ['card'] : ['mobile_money', 'card'],
-          callback_url: `${req.headers.origin || 'http://localhost:5173'}/dashboard`,
-          metadata: {
-            customerId: customer.id,
-            storeName: customer.name,
-            phone: phone || customer.whatsappNumber,
-            depositType: 'AD_WALLET_TOPUP',
-          },
-        }),
-      });
-
-      const data = await paystackRes.json();
-      if (!paystackRes.ok || !data.status) {
-        throw new Error(data.message || 'Failed to initialize Paystack session');
-      }
-
-      return res.json({
-        live: true,
-        authorization_url: data.data.authorization_url,
-        access_code: data.data.access_code,
-        reference: data.data.reference,
-        amountGhs: amt,
-      });
-    } catch (err) {
-      console.warn('[Paystack API Error]:', err.message);
-      // Fallback gracefully
-    }
+  const secretKey = (process.env.PAYSTACK_SECRET_KEY || '').trim();
+  if (!secretKey || !secretKey.startsWith('sk_')) {
+    return res.status(400).json({
+      error: 'PAYSTACK_SECRET_KEY is not configured on the server. Please ensure your secret key (sk_live_... or sk_test_...) is added to your Render environment variables.',
+    });
   }
 
-  // Simulation mode (Instant MoMo prompt test when keys not yet entered)
-  const simReference = `B8-MOMO-${Date.now().toString(36).toUpperCase()}`;
-  return res.json({
-    live: false,
-    demo: true,
-    reference: simReference,
-    amountGhs: amt,
-    message: 'Paystack MoMo Simulator ready. Approving payment credits your Ad Wallet.',
-  });
+  try {
+    const cleanPhone = String(phone || customer.whatsappNumber || '').replace(/\D/g, '');
+    const validEmail = (email && typeof email === 'string' && email.includes('@'))
+      ? email.trim()
+      : (customer.userEmail && customer.userEmail.includes('@'))
+        ? customer.userEmail.trim()
+        : (customer.email && customer.email.includes('@'))
+          ? customer.email.trim()
+          : `merchant_${cleanPhone || customer.id || Date.now()}@base8.store`;
+
+    const origin = req.headers.origin || 'https://base8-growth.vercel.app';
+    const channels = method === 'Visa / Mastercard' ? ['card'] : ['mobile_money', 'card'];
+
+    const paystackRes = await fetch('https://api.paystack.co/transaction/initialize', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${secretKey}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        amount: Math.round(amt * 100), // in pesewas
+        email: validEmail,
+        currency: 'GHS',
+        channels,
+        callback_url: `${origin}/dashboard`,
+        metadata: {
+          customerId: customer.id,
+          storeName: customer.name,
+          phone: phone || customer.whatsappNumber,
+          depositType: 'AD_WALLET_TOPUP',
+        },
+      }),
+    });
+
+    const data = await paystackRes.json();
+    if (!paystackRes.ok || !data.status || !data.data) {
+      console.error('[Paystack Init Error]:', data);
+      return res.status(400).json({
+        error: data.message || 'Failed to initialize Paystack session.',
+      });
+    }
+
+    return res.json({
+      live: true,
+      authorization_url: data.data.authorization_url,
+      access_code: data.data.access_code,
+      reference: data.data.reference,
+      amountGhs: amt,
+    });
+  } catch (err) {
+    console.error('[Paystack Init Network Error]:', err);
+    return res.status(500).json({ error: `Paystack connection error: ${err.message}` });
+  }
 });
 
 app.post('/api/wallet/paystack/verify', async (req, res) => {
@@ -693,31 +699,46 @@ app.post('/api/wallet/paystack/verify', async (req, res) => {
     return res.status(409).json({ error: 'This payment reference has already been credited.' });
   }
 
-  let verifiedAmount = Number(amountGhs || 0);
-  const secretKey = process.env.PAYSTACK_SECRET_KEY;
-  const isConfigured = secretKey && secretKey.startsWith('sk_');
-
-  // 2. Real Paystack verification when live keys are configured
-  if (isConfigured && !String(reference).startsWith('B8-MOMO-')) {
-    try {
-      const verifyRes = await fetch(`https://api.paystack.co/transaction/verify/${encodeURIComponent(reference)}`, {
-        headers: { Authorization: `Bearer ${secretKey}` },
-      });
-      const verifyData = await verifyRes.json();
-      if (!verifyRes.ok || !verifyData.status || verifyData.data.status !== 'success') {
-        return res.status(400).json({ error: verifyData.message || 'Payment verification failed on Paystack.' });
-      }
-      verifiedAmount = verifyData.data.amount / 100; // convert pesewas to GHS
-    } catch (err) {
-      return res.status(500).json({ error: `Verification network error: ${err.message}` });
-    }
-  } else if (isConfigured && String(reference).startsWith('B8-MOMO-')) {
+  const secretKey = (process.env.PAYSTACK_SECRET_KEY || '').trim();
+  if (!secretKey || !secretKey.startsWith('sk_')) {
     return res.status(400).json({
-      error: 'Live Paystack verification is required. Please complete payment through the Paystack popup.',
+      error: 'PAYSTACK_SECRET_KEY is not configured on the server. Live payment verification requires a valid secret key.',
     });
-  } else {
-    // In test/demo mode (before live Paystack keys are set on Render), allow deposit to proceed
-    console.log(`[DEMO WALLET TOPUP] Crediting GH₵ ${verifiedAmount} to customer ${customerId}`);
+  }
+
+  // 2. Reject simulated references - only genuine Paystack transactions accepted
+  if (String(reference).startsWith('B8-MOMO-')) {
+    return res.status(400).json({
+      error: 'Only verified live Paystack payments are accepted.',
+    });
+  }
+
+  let verifiedAmount = Number(amountGhs || 0);
+  let verifiedMethod = method || 'MTN Mobile Money (Paystack)';
+
+  try {
+    const verifyRes = await fetch(`https://api.paystack.co/transaction/verify/${encodeURIComponent(reference)}`, {
+      headers: { Authorization: `Bearer ${secretKey}` },
+    });
+    const verifyData = await verifyRes.json();
+    if (!verifyRes.ok || !verifyData.status || verifyData.data.status !== 'success') {
+      return res.status(400).json({
+        error: verifyData.message || (verifyData.data?.gateway_response) || 'Payment has not been completed on Paystack.',
+      });
+    }
+
+    verifiedAmount = Number(verifyData.data.amount) / 100; // convert pesewas to GHS
+    const channel = verifyData.data.channel || '';
+    if (channel === 'mobile_money') {
+      const bank = verifyData.data.authorization?.bank || '';
+      verifiedMethod = bank ? `${bank} Mobile Money (Paystack)` : 'Mobile Money (Paystack)';
+    } else if (channel === 'card') {
+      const brand = verifyData.data.authorization?.brand || 'Card';
+      const last4 = verifyData.data.authorization?.last4 || '';
+      verifiedMethod = `${brand} ****${last4} (Paystack)`;
+    }
+  } catch (err) {
+    return res.status(500).json({ error: `Verification network error: ${err.message}` });
   }
 
   if (verifiedAmount <= 0) {
@@ -727,7 +748,7 @@ app.post('/api/wallet/paystack/verify', async (req, res) => {
   // Credit the merchant's Ad Wallet
   const currentBalance = Number(db.customers[idx].walletBalance ?? 0);
   db.customers[idx].walletBalance = Number((currentBalance + verifiedAmount).toFixed(2));
-  
+
   if (!Array.isArray(db.customers[idx].walletTransactions)) {
     db.customers[idx].walletTransactions = [];
   }
@@ -735,7 +756,7 @@ app.post('/api/wallet/paystack/verify', async (req, res) => {
   const tx = {
     id: `tx-${Date.now()}`,
     amount: verifiedAmount,
-    method: method || 'MTN MoMo (Paystack)',
+    method: verifiedMethod,
     phone: phone || db.customers[idx].whatsappNumber || '',
     reference: String(reference),
     status: 'COMPLETED',
@@ -748,6 +769,7 @@ app.post('/api/wallet/paystack/verify', async (req, res) => {
 
   res.json({
     success: true,
+    message: `Payment verified! GH₵ ${verifiedAmount.toFixed(2)} credited to Ad Wallet.`,
     customer: sanitizeCustomer(db.customers[idx]),
     transaction: tx,
   });
@@ -824,7 +846,7 @@ async function sendHubtelSms(toPhone, message) {
       if (getRes.ok && (getData.status === 0 || getData.messageId || getData.status === 'success')) {
         return { success: true, data: getData };
       }
-    } catch {}
+    } catch { }
 
     throw err;
   }

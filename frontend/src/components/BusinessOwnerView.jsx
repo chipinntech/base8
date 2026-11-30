@@ -9,6 +9,7 @@ import {
   Copy,
   CreditCard,
   DollarSign,
+  ExternalLink,
   Flame,
   MousePointerClick,
   Plus,
@@ -46,6 +47,7 @@ export default function BusinessOwnerView({
   const [topUpStep, setTopUpStep] = useState('form'); // 'form' | 'authorizing' | 'success'
   const [topUpReceipt, setTopUpReceipt] = useState(null);
   const [topUpError, setTopUpError] = useState('');
+  const [topUpAuthUrl, setTopUpAuthUrl] = useState('');
   const [savingTopUp, setSavingTopUp] = useState(false);
 
   const [showLogOrder, setShowLogOrder] = useState(false);
@@ -309,9 +311,10 @@ export default function BusinessOwnerView({
     setSavingTopUp(true);
     setTopUpError('');
     setTopUpStep('authorizing');
+    setTopUpAuthUrl('');
 
     try {
-      // 1. Initialize session with backend
+      // 1. Initialize real Paystack transaction with backend using secret key
       const initRes = await apiFetch('/api/wallet/paystack/initialize', {
         method: 'POST',
         body: JSON.stringify({
@@ -319,77 +322,85 @@ export default function BusinessOwnerView({
           amountGhs: amt,
           method: topUpMethod,
           phone: topUpPhone,
-          email: customer.contactName,
+          email: customer.userEmail || customer.email || '',
         }),
       });
 
-      const paystackPubKey = import.meta.env.VITE_PAYSTACK_PUBLIC_KEY;
+      if (!initRes || !initRes.access_code) {
+        throw new Error(initRes?.error || 'Failed to initialize Paystack session.');
+      }
 
-      // 2. If live Paystack public key is configured & PaystackPop is loaded
-      if (paystackPubKey && paystackPubKey.startsWith('pk_') && window.PaystackPop && initRes.live) {
-        const handler = window.PaystackPop.setup({
-          key: paystackPubKey,
-          email: customer.contactName || `${topUpPhone.replace(/\D/g, '')}@base8.store`,
-          amount: Math.round(amt * 100),
-          currency: 'GHS',
-          channels: topUpMethod === 'Visa / Mastercard' ? ['card'] : ['mobile_money', 'card'],
-          ref: initRes.reference,
-          metadata: {
-            custom_fields: [
-              { display_name: 'Store Name', variable_name: 'store_name', value: customer.name },
-              { display_name: 'Phone Number', variable_name: 'phone', value: topUpPhone },
-            ],
-          },
-          callback: async function (response) {
-            try {
-              const verifyRes = await apiFetch('/api/wallet/paystack/verify', {
-                method: 'POST',
-                body: JSON.stringify({
-                  reference: response.reference,
-                  customerId: customer.id,
-                  amountGhs: amt,
-                  method: topUpMethod,
-                  phone: topUpPhone,
-                }),
-              });
-              onCustomerUpdated(verifyRes.customer);
-              setTopUpReceipt(verifyRes.transaction);
-              setTopUpStep('success');
-            } catch (err) {
-              setTopUpError(err.message || 'Payment verification failed');
-              setTopUpStep('form');
-            }
-          },
-          onClose: function () {
-            setSavingTopUp(false);
-            setTopUpStep('form');
-          },
-        });
-        handler.openIframe();
+      if (initRes.authorization_url) {
+        setTopUpAuthUrl(initRes.authorization_url);
+      }
+
+      const completeVerification = async (ref) => {
+        try {
+          const verifyRes = await apiFetch('/api/wallet/paystack/verify', {
+            method: 'POST',
+            body: JSON.stringify({
+              reference: ref,
+              customerId: customer.id,
+              amountGhs: amt,
+              method: topUpMethod,
+              phone: topUpPhone,
+            }),
+          });
+          onCustomerUpdated(verifyRes.customer);
+          setTopUpReceipt(verifyRes.transaction);
+          setTopUpStep('success');
+        } catch (err) {
+          setTopUpError(err.message || 'Payment verification failed on Paystack.');
+          setTopUpStep('form');
+        } finally {
+          setSavingTopUp(false);
+        }
+      };
+
+      // 2. Open Paystack Inline Checkout Modal (v2 / v1)
+      if (window.PaystackPop) {
+        try {
+          const popup = new window.PaystackPop();
+          if (typeof popup.resumeTransaction === 'function') {
+            popup.resumeTransaction(initRes.access_code, {
+              onSuccess: function (transaction) {
+                completeVerification(transaction.reference || initRes.reference);
+              },
+              onCancel: function () {
+                setSavingTopUp(false);
+                setTopUpStep('form');
+              },
+            });
+            return;
+          }
+          if (typeof popup.checkout === 'function') {
+            popup.checkout({
+              accessCode: initRes.access_code,
+              onSuccess: function (transaction) {
+                completeVerification(transaction.reference || initRes.reference);
+              },
+              onCancel: function () {
+                setSavingTopUp(false);
+                setTopUpStep('form');
+              },
+            });
+            return;
+          }
+        } catch (popErr) {
+          console.warn('[PaystackPop Modal Error]:', popErr);
+        }
+      }
+
+      // 3. Fallback: Direct redirect to Paystack's official hosted checkout
+      if (initRes.authorization_url) {
+        window.location.href = initRes.authorization_url;
         return;
       }
 
-      // 3. Seamless USSD prompt simulation (when keys not yet input or in test)
-      await new Promise((res) => setTimeout(res, 2200));
-
-      const verifyRes = await apiFetch('/api/wallet/paystack/verify', {
-        method: 'POST',
-        body: JSON.stringify({
-          reference: initRes.reference,
-          customerId: customer.id,
-          amountGhs: amt,
-          method: topUpMethod,
-          phone: topUpPhone,
-        }),
-      });
-
-      onCustomerUpdated(verifyRes.customer);
-      setTopUpReceipt(verifyRes.transaction);
-      setTopUpStep('success');
+      throw new Error('Payment gateway ready, but checkout window could not open. Please allow popups.');
     } catch (err) {
-      setTopUpError(err.message || 'Failed to complete MoMo transaction.');
+      setTopUpError(err.message || 'Payment initialization failed.');
       setTopUpStep('form');
-    } finally {
       setSavingTopUp(false);
     }
   }
@@ -1093,14 +1104,35 @@ export default function BusinessOwnerView({
                   <Smartphone className="w-7 h-7 text-slate-900 absolute inset-0 m-auto" />
                 </div>
                 <div>
-                  <h4 className="text-base font-bold text-slate-950">Authorizing MoMo Payment...</h4>
+                  <h4 className="text-base font-bold text-slate-950">Authorizing Paystack Checkout...</h4>
                   <p className="text-xs text-slate-500 mt-1 max-w-xs mx-auto">
-                    Check your phone (<strong>{topUpPhone}</strong>) for the prompt to enter your MoMo PIN and approve <strong>{formatGhs(topUpAmount || 0)}</strong>.
+                    Follow the prompt in the Paystack window to approve <strong>{formatGhs(topUpAmount || 0)}</strong> via Mobile Money or Card.
                   </p>
                 </div>
-                <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl text-xs text-slate-600 font-mono">
-                  Waiting for network authorization...
-                </div>
+                {topUpAuthUrl && (
+                  <div className="pt-2 space-y-2">
+                    <p className="text-[11px] text-slate-400">If the payment modal didn't open automatically:</p>
+                    <a
+                      href={topUpAuthUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-xs font-semibold text-slate-800 transition-colors"
+                    >
+                      <span>Open Paystack Checkout Page</span>
+                      <ExternalLink className="w-3.5 h-3.5" />
+                    </a>
+                  </div>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSavingTopUp(false);
+                    setTopUpStep('form');
+                  }}
+                  className="text-xs text-slate-400 hover:text-slate-600 block mx-auto pt-2 underline cursor-pointer"
+                >
+                  Cancel deposit
+                </button>
               </div>
             )}
 
