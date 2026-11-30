@@ -3,36 +3,40 @@ import {
   AlertCircle,
   ArrowLeft,
   ArrowUpRight,
+  Bookmark,
+  Calendar,
+  CheckCircle2,
+  ChevronRight,
+  Cpu,
+  DollarSign,
   Eye,
   Film,
+  Globe,
+  Heart,
+  HelpCircle,
   Image as ImageIcon,
+  Instagram,
+  Layers,
   MapPin,
+  Megaphone,
+  MessageCircle,
   MousePointerClick,
   Pause,
   Play,
   Plus,
+  Rocket,
+  Share2,
   ShieldAlert,
+  ShieldCheck,
+  ShoppingBag,
+  Smartphone,
+  Sparkles,
+  Store,
   Target,
   Upload,
   Users,
   X,
-  Sparkles,
-  DollarSign,
-  ChevronRight,
-  CheckCircle2,
-  Calendar,
-  Layers,
-  HelpCircle,
-  Cpu,
-  Megaphone,
-  Rocket,
-  ShieldCheck,
-  ShoppingBag,
   Zap,
-  Globe,
-  Instagram,
-  MessageCircle,
-  Store,
 } from 'lucide-react';
 import { apiFetch, formatGhs } from '../api';
 import VerificationModal from './VerificationModal';
@@ -60,6 +64,41 @@ const DEFAULT_CAMPAIGN_IMAGES = [
   'https://images.unsplash.com/photo-1552374196-1ab2a1c593e8?auto=format&fit=crop&w=800&q=80',
   'https://images.unsplash.com/photo-1523381210434-271e8be1f52b?auto=format&fit=crop&w=800&q=80',
   'https://images.unsplash.com/photo-1515886657613-9f3515b0c78f?auto=format&fit=crop&w=800&q=80',
+];
+
+const ASPECT_RATIO_CONFIG = [
+  {
+    id: '1:1',
+    label: '1:1 Square',
+    sub: '1080 × 1080',
+    placement: 'Feed & WhatsApp',
+    aspectClass: 'aspect-square',
+    badge: 'Universal Fit',
+  },
+  {
+    id: '4:5',
+    label: '4:5 Portrait',
+    sub: '1080 × 1350',
+    placement: 'Instagram Feed Post',
+    aspectClass: 'aspect-[4/5]',
+    badge: 'Max Feed Screen',
+  },
+  {
+    id: '9:16',
+    label: '9:16 Vertical',
+    sub: '1080 × 1920',
+    placement: 'Reels, Stories & Status',
+    aspectClass: 'aspect-[9/16]',
+    badge: 'Full Screen Mobile',
+  },
+  {
+    id: '16:9',
+    label: '16:9 Landscape',
+    sub: '1920 × 1080',
+    placement: 'Facebook Video / Web',
+    aspectClass: 'aspect-video',
+    badge: 'Widescreen',
+  },
 ];
 
 function CreativePreview({ campaign, className = 'h-52' }) {
@@ -133,6 +172,9 @@ export default function CampaignsView({ customer, metaData, onCustomerUpdated, o
   const [showVerifyModal, setShowVerifyModal] = useState(false);
   const [compressing, setCompressing] = useState(false);
   const [compressionNotice, setCompressionNotice] = useState('');
+  const [aspectRatio, setAspectRatio] = useState('1:1'); // '1:1' | '4:5' | '9:16' | '16:9'
+  const [showAdPreviewModal, setShowAdPreviewModal] = useState(false);
+  const [previewPlacement, setPreviewPlacement] = useState('instagram_feed'); // 'instagram_feed' | 'instagram_story' | 'whatsapp'
 
   if (!customer) return null;
 
@@ -224,10 +266,32 @@ export default function CampaignsView({ customer, metaData, onCustomerUpdated, o
         const result = await compressImage(file, { maxWidth: 1200, maxHeight: 1200, quality: 0.82 });
         setMediaUrl(result.dataUrl);
         setCompressionNotice(`Compressed: ${formatBytes(result.originalSize)} → ${formatBytes(result.compressedSize)} (${result.reductionRatio} smaller)`);
+
+        // Auto-detect aspect ratio from image dimensions
+        const img = new window.Image();
+        img.onload = () => {
+          const ratio = img.width / (img.height || 1);
+          if (ratio < 0.65) setAspectRatio('9:16');
+          else if (ratio < 0.9) setAspectRatio('4:5');
+          else if (ratio > 1.3) setAspectRatio('16:9');
+          else setAspectRatio('1:1');
+        };
+        img.src = result.dataUrl;
       } catch (err) {
         console.warn('Compression failed, falling back to original:', err);
         const reader = new FileReader();
-        reader.onload = () => setMediaUrl(reader.result);
+        reader.onload = () => {
+          setMediaUrl(reader.result);
+          const img = new window.Image();
+          img.onload = () => {
+            const ratio = img.width / (img.height || 1);
+            if (ratio < 0.65) setAspectRatio('9:16');
+            else if (ratio < 0.9) setAspectRatio('4:5');
+            else if (ratio > 1.3) setAspectRatio('16:9');
+            else setAspectRatio('1:1');
+          };
+          img.src = reader.result;
+        };
         reader.readAsDataURL(file);
       } finally {
         setCompressing(false);
@@ -237,6 +301,15 @@ export default function CampaignsView({ customer, metaData, onCustomerUpdated, o
       reader.onload = () => {
         if (typeof reader.result === 'string') {
           setMediaUrl(reader.result);
+          const video = document.createElement('video');
+          video.onloadedmetadata = () => {
+            const ratio = video.videoWidth / (video.videoHeight || 1);
+            if (ratio < 0.65) setAspectRatio('9:16');
+            else if (ratio < 0.9) setAspectRatio('4:5');
+            else if (ratio > 1.3) setAspectRatio('16:9');
+            else setAspectRatio('1:1');
+          };
+          video.src = reader.result;
         }
       };
       reader.readAsDataURL(file);
@@ -1145,14 +1218,14 @@ export default function CampaignsView({ customer, metaData, onCustomerUpdated, o
                   </div>
 
                   {/* Creative section */}
-                  <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200/80 space-y-3">
+                  <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200/80 space-y-3.5">
                     <div className="flex items-center justify-between">
                       <div>
                         <span className="text-xs font-bold text-slate-900 block">
                           Ad Creative / Media
                         </span>
                         <span className="text-[11px] text-slate-500">
-                          Flyer image or promotional video shown across Facebook, Instagram &amp; WhatsApp
+                          Flyer image or video shown across Facebook, Instagram &amp; WhatsApp
                         </span>
                       </div>
                       <div className="flex gap-1">
@@ -1200,19 +1273,101 @@ export default function CampaignsView({ customer, metaData, onCustomerUpdated, o
                       </div>
                     )}
 
-                    {mediaUrl && (
-                      <div className="relative rounded-xl overflow-hidden border border-slate-200 max-h-36 flex items-center justify-center bg-slate-900">
-                        {mediaType === 'video' ? (
-                          <video src={mediaUrl} controls className="max-h-36 w-full object-contain" />
-                        ) : (
-                          <img src={mediaUrl} alt="Preview" className="max-h-36 w-full object-contain" />
-                        )}
+                    {/* Aspect Ratio Selector & Placement Guide */}
+                    <div className="space-y-1.5 pt-1">
+                      <div className="flex items-center justify-between">
+                        <label className="text-xs font-bold text-slate-800">
+                          Creative Aspect Ratio
+                        </label>
+                        <span className="text-[10px] font-mono text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-md border border-emerald-200 font-semibold">
+                          Selected: {aspectRatio} ({ASPECT_RATIO_CONFIG.find((a) => a.id === aspectRatio)?.sub})
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                        {ASPECT_RATIO_CONFIG.map((ar) => {
+                          const isSelected = aspectRatio === ar.id;
+                          return (
+                            <button
+                              key={ar.id}
+                              type="button"
+                              onClick={() => setAspectRatio(ar.id)}
+                              className={`p-2.5 rounded-xl border text-left transition-all cursor-pointer flex flex-col justify-between ${
+                                isSelected
+                                  ? 'bg-white border-slate-950 text-slate-950 shadow-xs ring-1 ring-slate-950'
+                                  : 'bg-white/60 border-slate-200 text-slate-600 hover:bg-white hover:border-slate-300'
+                              }`}
+                            >
+                              <div className="flex items-center justify-between mb-1">
+                                <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded ${isSelected ? 'bg-slate-950 text-white' : 'bg-slate-100 text-slate-600'}`}>
+                                  {ar.label}
+                                </span>
+                              </div>
+                              <div className="text-[11px] font-bold text-slate-900 leading-tight">
+                                {ar.placement}
+                              </div>
+                              <div className="text-[10px] text-emerald-600 font-medium mt-1">
+                                {ar.badge}
+                              </div>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    {/* Creative Visual Frame & Preview CTA Button */}
+                    {mediaUrl ? (
+                      <div className="space-y-2.5 pt-1">
+                        <div className="relative rounded-2xl overflow-hidden border border-slate-300 bg-slate-950 flex items-center justify-center p-2">
+                          <div className={`w-full max-h-52 flex items-center justify-center overflow-hidden rounded-xl ${
+                            aspectRatio === '1:1' ? 'aspect-square' :
+                            aspectRatio === '4:5' ? 'aspect-[4/5]' :
+                            aspectRatio === '9:16' ? 'aspect-[9/16]' : 'aspect-video'
+                          }`}>
+                            {mediaType === 'video' ? (
+                              <video src={mediaUrl} controls className="w-full h-full object-cover" />
+                            ) : (
+                              <img src={mediaUrl} alt="Preview" className="w-full h-full object-cover" />
+                            )}
+                          </div>
+                          
+                          <div className="absolute top-3 left-3 px-2 py-0.5 rounded-full bg-slate-950/80 backdrop-blur-xs text-[10px] font-mono text-white font-semibold">
+                            Ratio: {aspectRatio}
+                          </div>
+
+                          <button
+                            type="button"
+                            onClick={() => setMediaUrl('')}
+                            className="absolute top-3 right-3 p-1 rounded-full bg-slate-950/70 text-white hover:bg-slate-950 cursor-pointer"
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+
+                        {/* LIVE PREVIEW BUTTON */}
                         <button
                           type="button"
-                          onClick={() => setMediaUrl('')}
-                          className="absolute top-2 right-2 p-1 rounded-full bg-slate-950/70 text-white hover:bg-slate-950"
+                          onClick={() => setShowAdPreviewModal(true)}
+                          className="w-full py-2.5 px-4 rounded-xl bg-slate-950 hover:bg-slate-800 text-white text-xs font-bold transition-all shadow-xs flex items-center justify-center gap-2 cursor-pointer"
                         >
-                          <X className="w-3 h-3" />
+                          <Eye className="w-4 h-4 text-[#84CC16]" />
+                          <span>Preview How Ad Looks on Instagram &amp; WhatsApp</span>
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="text-center p-4 border border-dashed border-slate-300 rounded-xl bg-white/60 space-y-2">
+                        <p className="text-xs text-slate-500">
+                          Upload your creative above, or preview with a sample flyer in <strong>{aspectRatio}</strong> format.
+                        </p>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setMediaUrl(DEFAULT_CAMPAIGN_IMAGES[0]);
+                            setShowAdPreviewModal(true);
+                          }}
+                          className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-700 hover:text-emerald-800 underline cursor-pointer"
+                        >
+                          <Sparkles className="w-3.5 h-3.5" />
+                          <span>Use sample flyer and open live ad preview</span>
                         </button>
                       </div>
                     )}
@@ -1712,6 +1867,16 @@ export default function CampaignsView({ customer, metaData, onCustomerUpdated, o
                 </button>
               )}
 
+              {/* LIVE AD PREVIEW TRIGGER */}
+              <button
+                type="button"
+                onClick={() => setShowAdPreviewModal(true)}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold transition-all shadow-xs cursor-pointer"
+              >
+                <Eye className="w-3.5 h-3.5 text-[#84CC16]" />
+                <span>Preview Ad ({aspectRatio})</span>
+              </button>
+
               {step < 4 ? (
                 <button
                   type="button"
@@ -1745,7 +1910,294 @@ export default function CampaignsView({ customer, metaData, onCustomerUpdated, o
         </div>
       )}
 
-      {/* Hubtel Phone & KYC Verification Modal */}
+      {/* ========================================================================= */}
+      {/* LIVE AD PREVIEW MODAL (Instagram Feed, Story/Reels 9:16 & WhatsApp) */}
+      {/* ========================================================================= */}
+      {showAdPreviewModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-950/75 backdrop-blur-xs animate-in fade-in duration-200">
+          <div className="bg-white rounded-3xl border border-slate-200 shadow-2xl w-full max-w-lg max-h-[94vh] flex flex-col overflow-hidden">
+            
+            {/* Modal Header */}
+            <div className="px-5 py-3 border-b border-slate-100 flex items-center justify-between bg-slate-50/80">
+              <div className="flex items-center gap-2">
+                <div className="w-7 h-7 rounded-lg bg-emerald-500/10 text-emerald-600 flex items-center justify-center">
+                  <Eye className="w-4 h-4" />
+                </div>
+                <div>
+                  <h3 className="text-xs font-bold text-slate-900">Campaign Ad Mockup Preview</h3>
+                  <p className="text-[10px] text-slate-500">How buyers experience your ad on mobile</p>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setShowAdPreviewModal(false)}
+                className="p-1.5 rounded-full text-slate-400 hover:text-slate-700 hover:bg-slate-200/60 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {/* Placement Switcher Tabs */}
+            <div className="p-2.5 bg-slate-100/80 border-b border-slate-200 flex items-center justify-center gap-1.5 overflow-x-auto">
+              {[
+                { id: 'instagram_feed', label: 'Instagram Feed', icon: Instagram },
+                { id: 'instagram_story', label: 'Story & Reels (9:16)', icon: Smartphone },
+                { id: 'whatsapp', label: 'WhatsApp Status', icon: MessageCircle },
+              ].map((p) => {
+                const Icon = p.icon;
+                const isSelected = previewPlacement === p.id;
+                return (
+                  <button
+                    key={p.id}
+                    type="button"
+                    onClick={() => {
+                      setPreviewPlacement(p.id);
+                      if (p.id === 'instagram_story') setAspectRatio('9:16');
+                      if (p.id === 'instagram_feed' && aspectRatio === '9:16') setAspectRatio('4:5');
+                    }}
+                    className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold transition-all shrink-0 cursor-pointer ${
+                      isSelected
+                        ? 'bg-white text-slate-950 shadow-xs'
+                        : 'text-slate-500 hover:text-slate-800'
+                    }`}
+                  >
+                    <Icon className="w-3.5 h-3.5" />
+                    <span>{p.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Aspect Ratio Quick Toggles inside Preview */}
+            <div className="px-5 py-2 bg-slate-50 border-b border-slate-100 flex items-center justify-between text-[11px]">
+              <span className="text-slate-500 font-medium">Aspect Ratio:</span>
+              <div className="flex gap-1">
+                {ASPECT_RATIO_CONFIG.map((ar) => (
+                  <button
+                    key={ar.id}
+                    type="button"
+                    onClick={() => setAspectRatio(ar.id)}
+                    className={`px-2 py-0.5 rounded text-[10px] font-bold font-mono transition-all cursor-pointer ${
+                      aspectRatio === ar.id
+                        ? 'bg-slate-900 text-white'
+                        : 'bg-white border border-slate-200 text-slate-600 hover:bg-slate-100'
+                    }`}
+                  >
+                    {ar.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Phone Mockup Screen */}
+            <div className="p-4 sm:p-5 overflow-y-auto flex-1 flex justify-center bg-slate-900">
+              
+              {/* Device Frame */}
+              <div className="w-full max-w-[320px] bg-black rounded-[2.2rem] p-2.5 shadow-2xl ring-1 ring-white/10 relative">
+                
+                {/* Top Notch / Dynamic Island */}
+                <div className="w-20 h-3.5 bg-black rounded-full mx-auto mb-2 border border-white/10" />
+
+                {/* Screen Content Container */}
+                <div className="bg-white rounded-[1.8rem] overflow-hidden text-slate-900 shadow-inner">
+                  
+                  {/* 1. INSTAGRAM FEED VIEW */}
+                  {previewPlacement === 'instagram_feed' && (
+                    <div className="space-y-1.5">
+                      {/* IG Post Header */}
+                      <div className="p-2.5 flex items-center justify-between border-b border-slate-100">
+                        <div className="flex items-center gap-2">
+                          <div className="w-7 h-7 rounded-full bg-gradient-to-tr from-amber-500 via-rose-500 to-purple-600 p-[1.5px]">
+                            <div className="w-full h-full bg-white rounded-full flex items-center justify-center text-[11px] font-bold text-slate-900">
+                              {(customer.name || 'B').charAt(0).toUpperCase()}
+                            </div>
+                          </div>
+                          <div>
+                            <div className="text-[11px] font-bold leading-tight flex items-center gap-1">
+                              <span>{customer.name || 'Your Brand'}</span>
+                              <span className="w-1.5 h-1.5 rounded-full bg-blue-500" />
+                            </div>
+                            <div className="text-[9px] text-slate-400">Sponsored</div>
+                          </div>
+                        </div>
+                        <span className="text-slate-400 text-xs">•••</span>
+                      </div>
+
+                      {/* Post Media with selected Aspect Ratio */}
+                      <div className={`w-full bg-slate-950 overflow-hidden flex items-center justify-center ${
+                        aspectRatio === '1:1' ? 'aspect-square' :
+                        aspectRatio === '4:5' ? 'aspect-[4/5]' :
+                        aspectRatio === '9:16' ? 'aspect-[9/16]' : 'aspect-video'
+                      }`}>
+                        {mediaType === 'video' ? (
+                          <video src={mediaUrl || DEFAULT_CAMPAIGN_IMAGES[0]} controls className="w-full h-full object-cover" />
+                        ) : (
+                          <img src={mediaUrl || DEFAULT_CAMPAIGN_IMAGES[0]} alt="Creative" className="w-full h-full object-cover" />
+                        )}
+                      </div>
+
+                      {/* Call to Action Bar */}
+                      <div className="px-3 py-1.5 bg-slate-50 border-y border-slate-200 flex items-center justify-between">
+                        <div className="text-[11px] font-bold text-slate-900 truncate max-w-[190px]">
+                          {adHeadline || 'Pay on Delivery • Campus Drop'}
+                        </div>
+                        <div className="text-[10px] font-bold text-blue-600 shrink-0 flex items-center gap-0.5">
+                          <span>
+                            {callToAction === 'SEND_WHATSAPP_MESSAGE' ? 'Send Message' :
+                             callToAction === 'SHOP_NOW' ? 'Shop Now' :
+                             callToAction === 'ORDER_NOW' ? 'Order Now' : 'Learn More'}
+                          </span>
+                          <ArrowUpRight className="w-3 h-3" />
+                        </div>
+                      </div>
+
+                      {/* IG Action Icons */}
+                      <div className="px-3 py-1 flex items-center justify-between text-slate-800">
+                        <div className="flex items-center gap-3">
+                          <Heart className="w-4 h-4 hover:text-red-500" />
+                          <MessageCircle className="w-4 h-4" />
+                          <Share2 className="w-4 h-4" />
+                        </div>
+                        <Bookmark className="w-4 h-4" />
+                      </div>
+
+                      {/* Caption / Primary Text */}
+                      <div className="px-3 pb-3 text-[11px] space-y-0.5">
+                        <p className="line-clamp-2">
+                          <strong className="mr-1">{(customer.name || 'base8').toLowerCase().replace(/\s+/g, '')}</strong>
+                          {adPrimaryText || 'Limited batch drop. Tap below to order on WhatsApp with same-day delivery.'}
+                        </p>
+                        <p className="text-[9px] text-slate-400">View all 14 comments</p>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* 2. INSTAGRAM STORY / REELS (9:16) */}
+                  {previewPlacement === 'instagram_story' && (
+                    <div className="relative aspect-[9/16] w-full bg-slate-950 overflow-hidden flex flex-col justify-between p-3 text-white">
+                      {/* Background media */}
+                      {mediaType === 'video' ? (
+                        <video src={mediaUrl || DEFAULT_CAMPAIGN_IMAGES[0]} autoPlay loop muted playsInline className="absolute inset-0 w-full h-full object-cover" />
+                      ) : (
+                        <img src={mediaUrl || DEFAULT_CAMPAIGN_IMAGES[0]} alt="Story" className="absolute inset-0 w-full h-full object-cover" />
+                      )}
+                      
+                      {/* Dark gradient overlay */}
+                      <div className="absolute inset-0 bg-gradient-to-b from-black/60 via-transparent to-black/80 pointer-events-none" />
+
+                      {/* Top Story Header */}
+                      <div className="relative z-10 space-y-1.5">
+                        <div className="h-0.5 w-full bg-white/40 rounded-full overflow-hidden">
+                          <div className="h-full bg-white w-2/3" />
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <div className="w-6 h-6 rounded-full bg-white/20 p-0.5 border border-white/60">
+                            <div className="w-full h-full bg-slate-900 rounded-full flex items-center justify-center text-[9px] font-bold">
+                              {(customer.name || 'B').charAt(0).toUpperCase()}
+                            </div>
+                          </div>
+                          <div>
+                            <div className="text-[11px] font-bold leading-tight">{customer.name || 'Your Brand'}</div>
+                            <div className="text-[8px] text-white/70">Sponsored</div>
+                          </div>
+                        </div>
+                      </div>
+
+                      {/* Bottom Story Floating Card */}
+                      <div className="relative z-10 space-y-2">
+                        <div className="bg-black/55 backdrop-blur-md p-2.5 rounded-xl border border-white/20">
+                          <div className="text-[11px] font-bold text-white mb-0.5">
+                            {adHeadline || 'Pay on Delivery • Campus Drop'}
+                          </div>
+                          <div className="text-[10px] text-white/80 line-clamp-2">
+                            {adPrimaryText || 'Limited batch drop. Tap below to order on WhatsApp with same-day delivery.'}
+                          </div>
+                        </div>
+
+                        {/* Swipe CTA Button */}
+                        <div className="w-full py-2 px-3 rounded-xl bg-white text-slate-950 font-bold text-[11px] flex items-center justify-center gap-1 shadow-lg">
+                          <span>{callToAction === 'SEND_WHATSAPP_MESSAGE' ? 'Send WhatsApp Message' : 'Shop Now'}</span>
+                          <ArrowUpRight className="w-3 h-3" />
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* 3. WHATSAPP STATUS & CHAT VIEW */}
+                  {previewPlacement === 'whatsapp' && (
+                    <div className="p-3 bg-[#EFEAE2] min-h-[350px] flex flex-col justify-between">
+                      {/* WA Chat Header */}
+                      <div className="flex items-center gap-2 pb-2 border-b border-black/10">
+                        <div className="w-7 h-7 rounded-full bg-[#25D366] text-white flex items-center justify-center font-bold text-[11px]">
+                          {(customer.name || 'B').charAt(0).toUpperCase()}
+                        </div>
+                        <div>
+                          <div className="text-xs font-bold text-slate-900 flex items-center gap-1">
+                            <span>{customer.name || 'Your Brand'}</span>
+                            <span className="text-[8px] bg-emerald-600 text-white px-1 rounded font-semibold">Official</span>
+                          </div>
+                          <div className="text-[9px] text-slate-500">Verified Business • Online</div>
+                        </div>
+                      </div>
+
+                      {/* WA Ad Bubble */}
+                      <div className="bg-white rounded-2xl p-2 shadow-sm border border-black/5 space-y-1.5 max-w-[260px]">
+                        <div className={`w-full rounded-xl overflow-hidden bg-slate-950 ${
+                          aspectRatio === '1:1' ? 'aspect-square' :
+                          aspectRatio === '4:5' ? 'aspect-[4/5]' :
+                          aspectRatio === '9:16' ? 'aspect-[9/16]' : 'aspect-video'
+                        }`}>
+                          {mediaType === 'video' ? (
+                            <video src={mediaUrl || DEFAULT_CAMPAIGN_IMAGES[0]} controls className="w-full h-full object-cover" />
+                          ) : (
+                            <img src={mediaUrl || DEFAULT_CAMPAIGN_IMAGES[0]} alt="WA Ad" className="w-full h-full object-cover" />
+                          )}
+                        </div>
+                        <div>
+                          <div className="text-[11px] font-bold text-slate-900">
+                            {adHeadline || 'Pay on Delivery • Campus Drop'}
+                          </div>
+                          <div className="text-[10px] text-slate-600 mt-0.5 leading-snug">
+                            {adPrimaryText || 'Limited batch drop. Tap below to order on WhatsApp with same-day delivery.'}
+                          </div>
+                        </div>
+                        <div className="pt-1 border-t border-slate-100 flex items-center justify-center gap-1 text-emerald-700 font-bold text-[11px]">
+                          <MessageCircle className="w-3.5 h-3.5" />
+                          <span>Chat on WhatsApp</span>
+                        </div>
+                      </div>
+
+                      <div className="text-center text-[9px] text-slate-400 pt-2">
+                        🔒 End-to-end encrypted advertising
+                      </div>
+                    </div>
+                  )}
+
+                </div>
+              </div>
+
+            </div>
+
+            {/* Modal Footer */}
+            <div className="px-5 py-2.5 border-t border-slate-100 bg-white flex items-center justify-between">
+              <span className="text-xs text-slate-500">
+                Aspect Ratio: <strong className="text-slate-900">{aspectRatio}</strong>
+              </span>
+              <button
+                type="button"
+                onClick={() => setShowAdPreviewModal(false)}
+                className="px-4 py-1.5 rounded-xl bg-slate-950 hover:bg-slate-800 text-white text-xs font-bold cursor-pointer"
+              >
+                Close Preview
+              </button>
+            </div>
+
+          </div>
+        </div>
+      )}
+
+      {/* Hubtel / SasuSync Phone & KYC Verification Modal */}
       <VerificationModal
         customer={customer}
         isOpen={showVerifyModal}

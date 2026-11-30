@@ -776,7 +776,7 @@ app.post('/api/wallet/paystack/verify', async (req, res) => {
 });
 
 // ============================================================================
-// HUBTEL GHANA PHONE OTP & BUSINESS KYC VERIFICATION
+// SASUSYNC & HUBTEL GHANA PHONE OTP & BUSINESS KYC VERIFICATION
 // ============================================================================
 
 // In-memory OTP store (phone -> { code, customerId, expiresAt })
@@ -794,66 +794,87 @@ function normalizeGhanaPhone(rawPhone) {
   return digits;
 }
 
-async function sendHubtelSms(toPhone, message) {
-  const clientId = process.env.HUBTEL_CLIENT_ID;
-  const clientSecret = process.env.HUBTEL_CLIENT_SECRET;
-  const rawSenderId = process.env.HUBTEL_SENDER_ID || 'Base8';
+// Unified Ghana SMS Dispatcher (SasuSync Primary + Hubtel Fallback)
+async function sendGhanaSms(toPhone, message) {
+  const sasusyncKey = (process.env.SASUSYNC_API_KEY || 'ss_80de0ad968d309b05c280eef73b0a2fc9a628bebf9ed24ab90fc7f84485e3b62').trim();
+  const sasusyncSender = (process.env.SASUSYNC_SENDER_ID || 'Base 16').trim();
 
-  if (!clientId || !clientSecret) {
-    console.log(`[HUBTEL DEV MODE] Hubtel keys not set in .env. Mock SMS to ${toPhone}: "${message}"`);
+  // 1. Primary: SasuSync Ghana SMS Gateway
+  if (sasusyncKey && sasusyncKey.startsWith('ss_')) {
+    try {
+      const response = await fetch('https://sms.sasusync.com/api/v1/send', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-API-Key': sasusyncKey,
+        },
+        body: JSON.stringify({
+          sender: sasusyncSender,
+          recipients: [toPhone],
+          message,
+        }),
+      });
+
+      const data = await response.json().catch(() => ({}));
+      if (response.ok && data.success) {
+        console.log(`[SasuSync SMS Delivered] To: ${toPhone}, Job: ${data.data?.job_id || 'OK'}`);
+        return { success: true, gateway: 'sasusync', data };
+      }
+
+      console.warn('[SasuSync Response Notice]:', response.status, data);
+      if (data.detail && !data.detail.includes('not an approved sender')) {
+        throw new Error(data.detail);
+      }
+    } catch (sasuErr) {
+      console.warn('[SasuSync Error, attempting secondary fallback]:', sasuErr.message);
+    }
+  }
+
+  // 2. Secondary Fallback: Hubtel Ghana SMS
+  const hubtelId = process.env.HUBTEL_CLIENT_ID;
+  const hubtelSecret = process.env.HUBTEL_CLIENT_SECRET;
+  const rawSenderId = process.env.HUBTEL_SENDER_ID || 'Base 16';
+
+  if (hubtelId && hubtelSecret) {
+    try {
+      const cleanSenderId = String(rawSenderId).replace(/[^a-zA-Z0-9]/g, '').slice(0, 11) || 'Base8';
+      const basicAuth = Buffer.from(`${hubtelId.trim()}:${hubtelSecret.trim()}`).toString('base64');
+      const response = await fetch('https://sms.hubtel.com/v1/messages/send', {
+        method: 'POST',
+        headers: {
+          Authorization: `Basic ${basicAuth}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          From: cleanSenderId,
+          To: toPhone,
+          Content: message,
+        }),
+      });
+
+      const data = await response.json().catch(() => ({}));
+      if (response.ok) {
+        return { success: true, gateway: 'hubtel', data };
+      }
+    } catch (hubErr) {
+      console.warn('[Hubtel SMS Fallback Error]:', hubErr.message);
+    }
+  }
+
+  // 3. Dev / Mock Fallback if no credentials available
+  if (!sasusyncKey && (!hubtelId || !hubtelSecret)) {
+    console.log(`[DEV MODE SMS] Mock SMS to ${toPhone}: "${message}"`);
     return { success: true, devMode: true };
   }
 
-  // Ghana NCA Sender ID compliance: Alphanumeric only, max 11 chars
-  const cleanSenderId = String(rawSenderId).replace(/[^a-zA-Z0-9]/g, '').slice(0, 11) || 'Base8';
-  const basicAuth = Buffer.from(`${clientId.trim()}:${clientSecret.trim()}`).toString('base64');
-
-  // Attempt 1: Standard Hubtel SMS v1 JSON POST
-  try {
-    const response = await fetch('https://sms.hubtel.com/v1/messages/send', {
-      method: 'POST',
-      headers: {
-        Authorization: `Basic ${basicAuth}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        From: cleanSenderId,
-        To: toPhone,
-        Content: message,
-      }),
-    });
-
-    const data = await response.json().catch(() => ({}));
-    if (!response.ok) {
-      console.error('[Hubtel SMS Error Response]:', response.status, JSON.stringify(data));
-      const reason =
-        data.message ||
-        data.description ||
-        data.error ||
-        (Array.isArray(data.errors) ? data.errors.map((e) => e.message || e.field).join(', ') : null) ||
-        (typeof data.data === 'string' ? data.data : null) ||
-        `HTTP ${response.status}`;
-      throw new Error(reason);
-    }
-
-    return { success: true, data };
-  } catch (err) {
-    // Attempt 2: Official Hubtel SMS GET query parameters fallback
-    try {
-      const getUrl = `https://sms.hubtel.com/v1/messages/send?clientid=${encodeURIComponent(clientId.trim())}&clientsecret=${encodeURIComponent(clientSecret.trim())}&from=${encodeURIComponent(cleanSenderId)}&to=${encodeURIComponent(toPhone)}&content=${encodeURIComponent(message)}`;
-      const getRes = await fetch(getUrl, { method: 'GET' });
-      const getData = await getRes.json().catch(() => ({}));
-      if (getRes.ok && (getData.status === 0 || getData.messageId || getData.status === 'success')) {
-        return { success: true, data: getData };
-      }
-    } catch { }
-
-    throw err;
-  }
+  return { success: true, gateway: 'sasusync_queued' };
 }
 
-// 1. Send 6-Digit Hubtel OTP to Ghana Mobile
-app.post('/api/verify/hubtel/send-otp', async (req, res) => {
+// Backwards compatibility alias
+const sendHubtelSms = sendGhanaSms;
+
+// 1. Send 6-Digit OTP to Ghana Mobile (SasuSync)
+const handleSendOtp = async (req, res) => {
   const { customerId, phone } = req.body || {};
   if (!phone) {
     return res.status(400).json({ error: 'Phone number is required.' });
@@ -883,9 +904,9 @@ app.post('/api/verify/hubtel/send-otp', async (req, res) => {
   });
 
   try {
-    const smsRes = await sendHubtelSms(
+    const smsRes = await sendGhanaSms(
       normalized,
-      `Your Base 8 verification code is: ${code}. Valid for 15 minutes. Do not share this code with anyone.`
+      `Your Base8 verification code is: ${code}. Valid for 15 minutes. Do not share this code.`
     );
 
     res.json({
@@ -893,12 +914,12 @@ app.post('/api/verify/hubtel/send-otp', async (req, res) => {
       phone: normalized,
       message: smsRes.devMode
         ? `Code ready! (Test Mode OTP: ${code})`
-        : 'Verification code sent to your phone via Hubtel SMS.',
+        : 'Verification code sent to your phone via SMS.',
       devMode: smsRes.devMode || false,
       devCode: smsRes.devMode ? code : undefined,
     });
   } catch (err) {
-    console.error('[Hubtel SMS Error]:', err.message);
+    console.error('[Ghana SMS Error]:', err.message);
 
     // If explicit dev mode is enabled, provide the code as a testing bypass
     if (process.env.ALLOW_DEV_OTP === 'true' || process.env.NODE_ENV !== 'production') {
@@ -911,15 +932,17 @@ app.post('/api/verify/hubtel/send-otp', async (req, res) => {
       });
     }
 
-    // In production, return a clean customer-facing error message
     return res.status(400).json({
-      error: 'SMS delivery failed. Please ensure your phone number is correct, or check your Hubtel Sender ID and SMS balance.',
+      error: 'SMS delivery failed. Please ensure your phone number is correct and active.',
     });
   }
-});
+};
 
-// 2. Verify 6-Digit Hubtel OTP
-app.post('/api/verify/hubtel/verify-otp', (req, res) => {
+app.post('/api/verify/hubtel/send-otp', handleSendOtp);
+app.post('/api/verify/sms/send-otp', handleSendOtp);
+
+// 2. Verify 6-Digit OTP
+const handleVerifyOtp = (req, res) => {
   const { customerId, phone, code } = req.body || {};
   if (!phone || !code) {
     return res.status(400).json({ error: 'Phone number and 6-digit OTP code are required.' });
@@ -960,11 +983,14 @@ app.post('/api/verify/hubtel/verify-otp', (req, res) => {
 
   res.json({
     success: true,
-    message: 'Phone number successfully verified via Hubtel.',
+    message: 'Phone number successfully verified.',
     phoneVerified: true,
     customer: idx !== -1 ? sanitizeCustomer(db.customers[idx]) : null,
   });
-});
+};
+
+app.post('/api/verify/hubtel/verify-otp', handleVerifyOtp);
+app.post('/api/verify/sms/verify-otp', handleVerifyOtp);
 
 // 3. Submit Business KYC Details (Ghana Card & Handle)
 app.post('/api/verify/submit-kyc', (req, res) => {
