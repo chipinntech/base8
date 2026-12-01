@@ -321,6 +321,7 @@ export async function pushCampaignToMeta(customer, campaign) {
       age_min: ageMin,
       age_max: ageMax,
       publisher_platforms: publisherPlatforms,
+      targeting_automation: { advantage_audience: 0 },
     };
     if (whatsappPositions.length > 0) {
       targetingObj.whatsapp_positions = whatsappPositions;
@@ -332,6 +333,7 @@ export async function pushCampaignToMeta(customer, campaign) {
       daily_budget: dailyBudgetCents,
       billing_event: 'IMPRESSIONS',
       optimization_goal: campaign.destinationType === 'whatsapp' ? 'CONVERSATIONS' : 'LINK_CLICKS',
+      bid_strategy: 'LOWEST_COST_WITHOUT_CAP',
       status: 'ACTIVE',
       destination_type: campaign.destinationType === 'whatsapp' ? 'WHATSAPP' : 'WEBSITE',
       targeting: targetingObj,
@@ -343,6 +345,9 @@ export async function pushCampaignToMeta(customer, campaign) {
       body: JSON.stringify(adSetPayload),
     });
     const adSetJson = await adSetRes.json();
+    if (!adSetRes.ok || adSetJson.error) {
+      console.warn('[Meta AdSet Warning]:', adSetJson?.error?.message || adSetRes.status);
+    }
     const metaAdSetId = adSetJson.id || null;
 
     // 4. Resolve Facebook Page ID and create Ad Creative + Active Ad
