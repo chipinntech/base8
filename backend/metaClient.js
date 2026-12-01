@@ -231,6 +231,7 @@ export async function pushCampaignToMeta(customer, campaign) {
       objective: campaign.goal === 'WhatsApp Orders' ? 'OUTCOME_LEADS' : 'OUTCOME_SALES',
       status: 'PAUSED', // Safety default: lets merchant review in Meta Ads Manager or Base 8 before charging
       special_ad_categories: ['NONE'],
+      is_adset_budget_sharing_enabled: false,
     };
 
     const campRes = await fetch(`${GRAPH_BASE}/${actId}/campaigns?access_token=${encodeURIComponent(token)}`, {
