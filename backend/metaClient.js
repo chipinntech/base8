@@ -225,11 +225,11 @@ export async function pushCampaignToMeta(customer, campaign) {
   }
 
   try {
-    // 1. Create Campaign
+    // 1. Create Campaign (ACTIVE immediately so funded merchants start delivering without manual approval)
     const campaignPayload = {
       name: campaign.name,
       objective: campaign.goal === 'WhatsApp Orders' ? 'OUTCOME_LEADS' : 'OUTCOME_SALES',
-      status: 'PAUSED', // Safety default: lets merchant review in Meta Ads Manager or Base 8 before charging
+      status: 'ACTIVE',
       special_ad_categories: ['NONE'],
       is_adset_budget_sharing_enabled: false,
     };
@@ -261,8 +261,10 @@ export async function pushCampaignToMeta(customer, campaign) {
       whatsappPositions = ['status'];
     }
 
-    // 3. Create Ad Set with targeting
-    const dailyBudgetCents = Math.max(100, Math.round(((campaign.budget || 500) / (campaign.durationDays || 7)) * 100));
+    // 3. Create Ad Set with targeting (convert GHS budget to USD cents for USD ad accounts)
+    const ghsToUsd = Number(process.env.GHS_TO_USD_RATE || 0.065);
+    const dailyGhs = (Number(campaign.budget || 500) / Math.max(1, Number(campaign.durationDays || 7)));
+    const dailyBudgetCents = Math.max(100, Math.round(dailyGhs * ghsToUsd * 100)); // Minimum $1.00/day (100 cents)
     
     // Parse ages
     let ageMin = 18;
@@ -293,7 +295,7 @@ export async function pushCampaignToMeta(customer, campaign) {
       daily_budget: dailyBudgetCents,
       billing_event: 'IMPRESSIONS',
       optimization_goal: campaign.destinationType === 'whatsapp' ? 'CONVERSATIONS' : 'LINK_CLICKS',
-      status: 'PAUSED',
+      status: 'ACTIVE',
       destination_type: campaign.destinationType === 'whatsapp' ? 'WHATSAPP' : 'WEBSITE',
       targeting: targetingObj,
     };
@@ -306,41 +308,82 @@ export async function pushCampaignToMeta(customer, campaign) {
     const adSetJson = await adSetRes.json();
     const metaAdSetId = adSetJson.id || null;
 
-    // 4. Create Ad Creative with Headline, Primary Text & CTA
+    // 4. Resolve Facebook Page ID and create Ad Creative + Active Ad
     let metaCreativeId = null;
+    let metaAdId = null;
     try {
-      const creativePayload = {
-        name: `${campaign.name} - Creative`,
-        object_story_spec: {
-          link_data: {
-            link: campaign.destinationUrl || `https://base8.store/f/${customer.funnel?.slug || 'store'}`,
-            message: campaign.adPrimaryText || campaign.name,
-            name: campaign.adHeadline || 'Pay on Delivery • Same-Day Campus Drop',
-            call_to_action: {
-              type: campaign.callToAction === 'ORDER_NOW'
-                ? 'ORDER_NOW'
-                : campaign.callToAction === 'SHOP_NOW'
-                ? 'SHOP_NOW'
-                : campaign.callToAction === 'LEARN_MORE'
-                ? 'LEARN_MORE'
-                : 'WHATSAPP_MESSAGE',
-              value: {
-                link: campaign.destinationUrl || `https://base8.store/f/${customer.funnel?.slug || 'store'}`,
-              },
+      let pageId = (customer?.useBrandedPage && customer?.brandedPageId) || process.env.META_PAGE_ID || '';
+      if (!pageId) {
+        const pagesRes = await fetch(`${GRAPH_BASE}/${actId}/promote_pages?fields=id,name&access_token=${encodeURIComponent(token)}`);
+        const pagesJson = await pagesRes.json().catch(() => ({}));
+        pageId = pagesJson?.data?.[0]?.id || '';
+      }
+      if (!pageId) {
+        const myPagesRes = await fetch(`${GRAPH_BASE}/me/accounts?fields=id,name&access_token=${encodeURIComponent(token)}`);
+        const myPagesJson = await myPagesRes.json().catch(() => ({}));
+        pageId = myPagesJson?.data?.[0]?.id || '';
+      }
+
+      if (pageId && metaAdSetId) {
+        const destLink = campaign.destinationUrl && campaign.destinationUrl.startsWith('http')
+          ? campaign.destinationUrl
+          : `https://base8-growth.vercel.app/f/${customer.funnel?.slug || 'store'}`;
+
+        const linkData = {
+          link: destLink,
+          message: campaign.adPrimaryText || campaign.name,
+          name: campaign.adHeadline || 'Pay on Delivery • Same-Day Campus Drop',
+          call_to_action: {
+            type: campaign.callToAction === 'ORDER_NOW'
+              ? 'ORDER_NOW'
+              : campaign.callToAction === 'SHOP_NOW'
+              ? 'SHOP_NOW'
+              : campaign.callToAction === 'LEARN_MORE'
+              ? 'LEARN_MORE'
+              : 'WHATSAPP_MESSAGE',
+            value: {
+              link: destLink,
             },
           },
-        },
-      };
+        };
 
-      const creativeRes = await fetch(`${GRAPH_BASE}/${actId}/adcreatives?access_token=${encodeURIComponent(token)}`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(creativePayload),
-      });
-      const creativeJson = await creativeRes.json();
-      metaCreativeId = creativeJson.id || null;
+        if (campaign.mediaUrl && campaign.mediaUrl.startsWith('http')) {
+          linkData.picture = campaign.mediaUrl;
+        }
+
+        const creativePayload = {
+          name: `${campaign.name} - Creative`,
+          object_story_spec: {
+            page_id: pageId,
+            link_data: linkData,
+          },
+        };
+
+        const creativeRes = await fetch(`${GRAPH_BASE}/${actId}/adcreatives?access_token=${encodeURIComponent(token)}`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(creativePayload),
+        });
+        const creativeJson = await creativeRes.json();
+        metaCreativeId = creativeJson.id || null;
+
+        if (metaCreativeId) {
+          const adRes = await fetch(`${GRAPH_BASE}/${actId}/ads?access_token=${encodeURIComponent(token)}`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              name: `${campaign.name} - Ad`,
+              adset_id: metaAdSetId,
+              creative: { creative_id: metaCreativeId },
+              status: 'ACTIVE',
+            }),
+          });
+          const adJson = await adRes.json();
+          metaAdId = adJson.id || null;
+        }
+      }
     } catch (e) {
-      console.warn('[Meta Creative Notice]:', e.message);
+      console.warn('[Meta Creative/Ad Notice]:', e.message);
     }
 
     return {
@@ -349,7 +392,10 @@ export async function pushCampaignToMeta(customer, campaign) {
       metaCampaignId,
       metaAdSetId,
       metaCreativeId,
-      notice: 'Campaign, targeting ad set, and creative copy successfully generated in Meta Ads Manager.',
+      metaAdId,
+      notice: metaAdId
+        ? 'Campaign, Ad Set, and Active Ad launched directly to Meta Ads Manager.'
+        : 'Campaign and Ad Set created as ACTIVE in Meta Ads Manager (assign a Facebook Page to Base8 Engine to auto-publish Ads).',
     };
   } catch (err) {
     console.warn('[Meta API Push Warning]:', err.message);
