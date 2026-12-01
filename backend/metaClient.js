@@ -1,6 +1,41 @@
 const GRAPH_VERSION = 'v22.0';
 const GRAPH_BASE = `https://graph.facebook.com/${GRAPH_VERSION}`;
 
+// Cached live USD -> GHS exchange rate with safety buffer for card FX & platform margin
+let cachedFx = { rate: 12.0, fetchedAt: 0 };
+const FX_CACHE_TTL_MS = 6 * 60 * 60 * 1000; // 6 hours
+
+/**
+ * Fetches the live USD -> GHS market rate online and applies a safety buffer
+ * (default +10% via FX_BUFFER_PERCENT) so merchants always see/pay GHS
+ * while Meta receives the buffered USD budget.
+ */
+export async function getBufferedGhsPerUsd() {
+  const now = Date.now();
+  if (!cachedFx.fetchedAt || now - cachedFx.fetchedAt > FX_CACHE_TTL_MS) {
+    try {
+      const res = await fetch('https://open.er-api.com/v6/latest/USD', {
+        signal: AbortSignal.timeout(4000),
+      });
+      const json = await res.json();
+      const liveGhs = Number(json?.rates?.GHS || 0);
+      if (res.ok && liveGhs > 1) {
+        cachedFx = { rate: liveGhs, fetchedAt: now };
+      }
+    } catch (err) {
+      console.warn('[FX Rate Notice] Using cached/fallback USD->GHS rate:', err.message);
+    }
+  }
+
+  const bufferPct = Number(process.env.FX_BUFFER_PERCENT ?? 10);
+  const effectiveGhsPerUsd = Number((cachedFx.rate * (1 + bufferPct / 100)).toFixed(4));
+  return {
+    liveRate: cachedFx.rate,
+    bufferPct,
+    effectiveGhsPerUsd,
+  };
+}
+
 /**
  * Normalizes an Ad Account ID to Meta's required `act_<id>` format.
  */
@@ -81,12 +116,13 @@ export async function getMetaOverview(customer) {
     throw new Error(errMsg);
   }
 
+  const fx = await getBufferedGhsPerUsd();
   const row = insightsJson.data?.[0] || {};
-  const spend = Number(row.spend || 0);
+  const spend = Number((Number(row.spend || 0) * fx.effectiveGhsPerUsd).toFixed(2));
   const impressions = Number(row.impressions || 0);
   const clicks = Number(row.clicks || 0);
   const ctr = Number(row.ctr || 0);
-  const cpc = Number(row.cpc || 0);
+  const cpc = Number((Number(row.cpc || 0) * fx.effectiveGhsPerUsd).toFixed(2));
   const leads = extractActionCount(row.actions, LEAD_ACTION_TYPES);
 
   const campaigns = (campaignsJson.data || []).map((c) => {
@@ -96,13 +132,13 @@ export async function getMetaOverview(customer) {
       name: c.name,
       status: c.status,
       objective: c.objective,
-      spend: Number(ci.spend || 0),
+      spend: Number((Number(ci.spend || 0) * fx.effectiveGhsPerUsd).toFixed(2)),
       impressions: Number(ci.impressions || 0),
       reach: Number(ci.reach || 0),
       clicks: Number(ci.clicks || 0),
       ctr: Number(ci.ctr || 0),
-      cpc: Number(ci.cpc || 0),
-      cpm: Number(ci.cpm || 0),
+      cpc: Number((Number(ci.cpc || 0) * fx.effectiveGhsPerUsd).toFixed(2)),
+      cpm: Number((Number(ci.cpm || 0) * fx.effectiveGhsPerUsd).toFixed(2)),
       leads: extractActionCount(ci.actions, LEAD_ACTION_TYPES),
     };
   });
@@ -261,10 +297,11 @@ export async function pushCampaignToMeta(customer, campaign) {
       whatsappPositions = ['status'];
     }
 
-    // 3. Create Ad Set with targeting (convert GHS budget to USD cents for USD ad accounts)
-    const ghsToUsd = Number(process.env.GHS_TO_USD_RATE || 0.065);
+    // 3. Create Ad Set with targeting (fetch live USD/GHS rate + buffer, send USD cents to Meta)
+    const fx = await getBufferedGhsPerUsd();
     const dailyGhs = (Number(campaign.budget || 500) / Math.max(1, Number(campaign.durationDays || 7)));
-    const dailyBudgetCents = Math.max(100, Math.round(dailyGhs * ghsToUsd * 100)); // Minimum $1.00/day (100 cents)
+    const dailyUsd = dailyGhs / fx.effectiveGhsPerUsd;
+    const dailyBudgetCents = Math.max(100, Math.round(dailyUsd * 100)); // Minimum $1.00/day (100 cents)
     
     // Parse ages
     let ageMin = 18;
