@@ -1,6 +1,6 @@
 import express from 'express';
 import cors from 'cors';
-import { readDb, writeDb } from './store.js';
+import { initDb, readDb, writeDb, saveDb } from './store.js';
 import { getMetaOverview, sendMetaConversionEvent, pushCampaignToMeta } from './metaClient.js';
 import {
   hashPassword,
@@ -211,19 +211,19 @@ app.post('/api/auth/supabase-sync', async (req, res) => {
     if (!customer.verificationStatus) customer.verificationStatus = 'unverified';
   }
 
-  writeDb(db);
+  await saveDb(db);
 
   // If Supabase service role is available, sync to Postgres merchants table as well
   try {
     const { supabaseAdmin, isSupabaseConfigured } = await import('./supabase.js');
     if (isSupabaseConfigured && supabaseAdmin && userId) {
-      const { data: existing } = await supabaseAdmin
+      const { data: existingRows } = await supabaseAdmin
         .from('merchants')
         .select('id')
         .eq('user_id', userId)
-        .maybeSingle();
+        .limit(1);
 
-      if (!existing) {
+      if (!existingRows || existingRows.length === 0) {
         const slug = slugify(finalBrand) || `store-${Date.now()}`;
         const { data: newMerch } = await supabaseAdmin
           .from('merchants')
@@ -512,7 +512,7 @@ app.get('/api/customers/:id', (req, res) => {
   res.json(sanitizeCustomer(customer));
 });
 
-app.patch('/api/customers/:id', (req, res) => {
+app.patch('/api/customers/:id', async (req, res) => {
   const db = readDb();
   const idx = db.customers.findIndex((c) => c.id === req.params.id);
   if (idx === -1) {
@@ -559,11 +559,11 @@ app.patch('/api/customers/:id', (req, res) => {
   };
 
   db.customers[idx] = updated;
-  writeDb(db);
+  await saveDb(db);
   res.json(sanitizeCustomer(updated));
 });
 
-app.post('/api/customers/:id/topup', (req, res) => {
+app.post('/api/customers/:id/topup', async (req, res) => {
   // In production, arbitrary direct manual top-ups are disabled unless authenticated with ADMIN_SECRET
   if (process.env.NODE_ENV === 'production') {
     const adminKey = req.headers['x-admin-key'];
@@ -599,7 +599,7 @@ app.post('/api/customers/:id/topup', (req, res) => {
     createdAt: new Date().toISOString(),
   };
   db.customers[idx].walletTransactions.unshift(tx);
-  writeDb(db);
+  await saveDb(db);
   res.json({ customer: sanitizeCustomer(db.customers[idx]), transaction: tx });
 });
 
@@ -765,7 +765,7 @@ app.post('/api/wallet/paystack/verify', async (req, res) => {
   };
 
   db.customers[idx].walletTransactions.unshift(tx);
-  writeDb(db);
+  await saveDb(db);
 
   res.json({
     success: true,
@@ -1121,7 +1121,7 @@ app.post('/api/customers/:id/campaigns', async (req, res) => {
   newCampaign.metaNotice = metaResult.notice || '';
 
   db.customers[idx].campaigns.unshift(newCampaign);
-  writeDb(db);
+  await saveDb(db);
   res.status(201).json({
     campaign: newCampaign,
     metaResult,
@@ -1206,7 +1206,7 @@ app.patch('/api/customers/:id/orders/:orderId', (req, res) => {
   res.json({ order: orders[oIdx], customer: sanitizeCustomer(db.customers[idx]) });
 });
 
-app.post('/api/customers/:id/products', (req, res) => {
+app.post('/api/customers/:id/products', async (req, res) => {
   const db = readDb();
   const idx = db.customers.findIndex((c) => c.id === req.params.id);
   if (idx === -1) return res.status(404).json({ error: 'Customer not found' });
@@ -1238,7 +1238,7 @@ app.post('/api/customers/:id/products', (req, res) => {
     createdAt: new Date().toISOString(),
   };
   db.customers[idx].funnel.products.unshift(newProd);
-  writeDb(db);
+  await saveDb(db);
   res.status(201).json({ product: newProd, customer: sanitizeCustomer(db.customers[idx]) });
 });
 
@@ -1633,6 +1633,8 @@ app.get('/api/health/ping-supabase', async (_req, res) => {
     res.status(500).json({ ok: false, error: err.message });
   }
 });
+
+await initDb();
 
 app.listen(PORT, () => {
   console.log(`Base8 API running on http://localhost:${PORT}`);
