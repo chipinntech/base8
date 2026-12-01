@@ -450,7 +450,7 @@ app.get('/api/customers', (req, res) => {
   res.json(db.customers.map(sanitizeCustomer));
 });
 
-app.post('/api/customers', (req, res) => {
+app.post('/api/customers', async (req, res) => {
   const db = readDb();
   const { name, contactName, whatsappNumber, city, monthlyBudget, userId, userEmail } = req.body || {};
   if (!name || !whatsappNumber) {
@@ -499,7 +499,7 @@ app.post('/api/customers', (req, res) => {
   };
 
   db.customers.unshift(newCustomer);
-  writeDb(db);
+  await saveDb(db);
   res.status(201).json(sanitizeCustomer(newCustomer));
 });
 
@@ -1129,7 +1129,7 @@ app.post('/api/customers/:id/campaigns', async (req, res) => {
   });
 });
 
-app.patch('/api/customers/:id/campaigns/:campaignId', (req, res) => {
+app.patch('/api/customers/:id/campaigns/:campaignId', async (req, res) => {
   const db = readDb();
   const idx = db.customers.findIndex((c) => c.id === req.params.id);
   if (idx === -1) {
@@ -1143,7 +1143,7 @@ app.patch('/api/customers/:id/campaigns/:campaignId', (req, res) => {
   if (req.body?.status) {
     campaigns[cIdx].status = String(req.body.status);
   }
-  writeDb(db);
+  await saveDb(db);
   res.json({ campaign: campaigns[cIdx], customer: sanitizeCustomer(db.customers[idx]) });
 });
 
