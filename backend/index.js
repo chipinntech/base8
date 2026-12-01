@@ -941,7 +941,7 @@ app.post('/api/verify/hubtel/send-otp', handleSendOtp);
 app.post('/api/verify/sms/send-otp', handleSendOtp);
 
 // 2. Verify 6-Digit OTP
-const handleVerifyOtp = (req, res) => {
+const handleVerifyOtp = async (req, res) => {
   const { customerId, phone, code } = req.body || {};
   if (!phone || !code) {
     return res.status(400).json({ error: 'Phone number and 6-digit OTP code are required.' });
@@ -975,7 +975,7 @@ const handleVerifyOtp = (req, res) => {
     db.customers[idx].phoneVerified = true;
     db.customers[idx].verifiedPhone = normalized;
     db.customers[idx].verificationStatus = 'verified'; // Phone verification qualifies as verified
-    writeDb(db);
+    await saveDb(db);
   }
 
   otpStore.delete(normalized);
@@ -992,7 +992,7 @@ app.post('/api/verify/hubtel/verify-otp', handleVerifyOtp);
 app.post('/api/verify/sms/verify-otp', handleVerifyOtp);
 
 // 3. Submit Business KYC Details (Ghana Card & Handle)
-app.post('/api/verify/submit-kyc', (req, res) => {
+app.post('/api/verify/submit-kyc', async (req, res) => {
   const { customerId, ghanaCardNumber, businessSocialHandle, city, shopAddress } = req.body || {};
   if (!customerId) {
     return res.status(400).json({ error: 'Customer ID is required.' });
@@ -1017,7 +1017,7 @@ app.post('/api/verify/submit-kyc', (req, res) => {
   customer.verificationStatus = 'verified';
   customer.verifiedAt = new Date().toISOString();
 
-  writeDb(db);
+  await saveDb(db);
 
   res.json({
     success: true,
