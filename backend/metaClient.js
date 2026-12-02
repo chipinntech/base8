@@ -302,7 +302,7 @@ export async function pushCampaignToMeta(customer, campaign) {
     const dailyGhs = (Number(campaign.budget || 500) / Math.max(1, Number(campaign.durationDays || 7)));
     const dailyUsd = dailyGhs / fx.effectiveGhsPerUsd;
     const dailyBudgetCents = Math.max(100, Math.round(dailyUsd * 100)); // Minimum $1.00/day (100 cents)
-    
+
     // Parse ages
     let ageMin = 18;
     let ageMax = 26;
@@ -393,13 +393,11 @@ export async function pushCampaignToMeta(customer, campaign) {
           message: campaign.adPrimaryText || campaign.name,
           name: campaign.adHeadline || 'Pay on Delivery • Same-Day Campus Drop',
           call_to_action: {
-            type: campaign.callToAction === 'ORDER_NOW'
+            type: campaign.callToAction === 'ORDER_NOW' || campaign.callToAction === 'SEND_WHATSAPP_MESSAGE'
               ? 'ORDER_NOW'
               : campaign.callToAction === 'SHOP_NOW'
-              ? 'SHOP_NOW'
-              : campaign.callToAction === 'LEARN_MORE'
-              ? 'LEARN_MORE'
-              : 'WHATSAPP_MESSAGE',
+                ? 'SHOP_NOW'
+                : 'LEARN_MORE',
             value: {
               link: destLink,
             },
