@@ -354,7 +354,7 @@ export async function pushCampaignToMeta(customer, campaign) {
     let metaCreativeId = null;
     let metaAdId = null;
     try {
-      let pageId = (customer?.useBrandedPage && customer?.brandedPageId) || process.env.META_PAGE_ID || '';
+      let pageId = (customer?.useBrandedPage && customer?.brandedPageId) || process.env.META_PAGE_ID || '1474686815736617';
       if (!pageId) {
         const pagesRes = await fetch(`${GRAPH_BASE}/${actId}/promote_pages?fields=id,name&access_token=${encodeURIComponent(token)}`);
         const pagesJson = await pagesRes.json().catch(() => ({}));
@@ -370,6 +370,23 @@ export async function pushCampaignToMeta(customer, campaign) {
         const destLink = campaign.destinationUrl && campaign.destinationUrl.startsWith('http')
           ? campaign.destinationUrl
           : `https://base8-growth.vercel.app/f/${customer.funnel?.slug || 'store'}`;
+
+        // Upload base64 flyer image to Meta /adimages if provided
+        let imageHash = null;
+        if (campaign.mediaUrl && campaign.mediaUrl.startsWith('data:image/')) {
+          const base64Bytes = campaign.mediaUrl.split(',')[1];
+          if (base64Bytes) {
+            const imgRes = await fetch(`${GRAPH_BASE}/${actId}/adimages?access_token=${encodeURIComponent(token)}`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ bytes: base64Bytes }),
+            });
+            const imgJson = await imgRes.json().catch(() => ({}));
+            const imagesObj = imgJson.images || {};
+            const firstKey = Object.keys(imagesObj)[0];
+            if (firstKey) imageHash = imagesObj[firstKey].hash;
+          }
+        }
 
         const linkData = {
           link: destLink,
@@ -389,7 +406,9 @@ export async function pushCampaignToMeta(customer, campaign) {
           },
         };
 
-        if (campaign.mediaUrl && campaign.mediaUrl.startsWith('http')) {
+        if (imageHash) {
+          linkData.image_hash = imageHash;
+        } else if (campaign.mediaUrl && campaign.mediaUrl.startsWith('http')) {
           linkData.picture = campaign.mediaUrl;
         }
 
@@ -407,6 +426,9 @@ export async function pushCampaignToMeta(customer, campaign) {
           body: JSON.stringify(creativePayload),
         });
         const creativeJson = await creativeRes.json();
+        if (!creativeRes.ok || creativeJson.error) {
+          console.warn('[Meta Creative Warning]:', creativeJson?.error?.user_msg || creativeJson?.error?.message || creativeRes.status);
+        }
         metaCreativeId = creativeJson.id || null;
 
         if (metaCreativeId) {
@@ -421,6 +443,9 @@ export async function pushCampaignToMeta(customer, campaign) {
             }),
           });
           const adJson = await adRes.json();
+          if (!adRes.ok || adJson.error) {
+            console.warn('[Meta Ad Warning]:', adJson?.error?.user_msg || adJson?.error?.message || adRes.status);
+          }
           metaAdId = adJson.id || null;
         }
       }
