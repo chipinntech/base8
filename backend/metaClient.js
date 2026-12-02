@@ -354,7 +354,7 @@ export async function pushCampaignToMeta(customer, campaign) {
     let metaCreativeId = null;
     let metaAdId = null;
     try {
-      let pageId = (customer?.useBrandedPage && customer?.brandedPageId) || process.env.META_PAGE_ID || '1474686815736617';
+      let pageId = (customer?.useBrandedPage && customer?.brandedPageId) || process.env.META_PAGE_ID || '';
       if (!pageId) {
         const pagesRes = await fetch(`${GRAPH_BASE}/${actId}/promote_pages?fields=id,name&access_token=${encodeURIComponent(token)}`);
         const pagesJson = await pagesRes.json().catch(() => ({}));
