@@ -1354,6 +1354,30 @@ app.get('/api/customers/:id/meta', async (req, res) => {
 
   try {
     const overview = await getMetaOverview(customer);
+
+    // Strictly isolate campaigns & metrics per store when using Base 8's shared Meta Ad Account
+    if (!customer.useCustomMeta) {
+      const ownedMetaIds = new Set(
+        (customer.campaigns || []).map((c) => c.metaCampaignId).filter(Boolean)
+      );
+      const scopedCampaigns = (overview.campaigns || []).filter((mc) => ownedMetaIds.has(mc.id));
+      const spend = Number(scopedCampaigns.reduce((s, c) => s + Number(c.spend || 0), 0).toFixed(2));
+      const impressions = scopedCampaigns.reduce((s, c) => s + Number(c.impressions || 0), 0);
+      const clicks = scopedCampaigns.reduce((s, c) => s + Number(c.clicks || 0), 0);
+      const leads = scopedCampaigns.reduce((s, c) => s + Number(c.leads || 0), 0);
+
+      overview.campaigns = scopedCampaigns;
+      overview.summary = {
+        spend,
+        impressions,
+        clicks,
+        ctr: impressions > 0 ? Number(((clicks / impressions) * 100).toFixed(2)) : 0,
+        cpc: clicks > 0 ? Number((spend / clicks).toFixed(2)) : 0,
+        leads,
+        costPerLead: leads > 0 ? Number((spend / leads).toFixed(2)) : 0,
+      };
+    }
+
     res.json(overview);
   } catch (err) {
     console.warn('[Meta API Notice]:', err.message);

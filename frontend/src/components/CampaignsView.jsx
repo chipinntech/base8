@@ -189,10 +189,27 @@ export default function CampaignsView({ customer, metaData, onCustomerUpdated, o
 
   const metaCampaigns = metaData?.campaigns || [];
   const customCampaigns = customer.campaigns || [];
-  const mergedCampaigns = [
-    ...customCampaigns,
-    ...metaCampaigns.filter((mc) => !customCampaigns.some((cc) => cc.name === mc.name)),
-  ];
+  const enrichedCustom = customCampaigns.map((cc) => {
+    const live = metaCampaigns.find((mc) => mc.id === cc.metaCampaignId);
+    if (!live) return cc;
+    return {
+      ...cc,
+      spend: live.spend ?? cc.spend,
+      impressions: live.impressions ?? cc.impressions,
+      reach: live.reach ?? cc.reach,
+      clicks: live.clicks ?? cc.clicks,
+      ctr: live.ctr ?? cc.ctr,
+      cpc: live.cpc ?? cc.cpc,
+      cpm: live.cpm ?? cc.cpm,
+      leads: live.leads ?? cc.leads,
+    };
+  });
+  const mergedCampaigns = customer.useCustomMeta
+    ? [
+        ...enrichedCustom,
+        ...metaCampaigns.filter((mc) => !customCampaigns.some((cc) => cc.metaCampaignId === mc.id || cc.name === mc.name)),
+      ]
+    : enrichedCustom;
 
   const selectedCampaign = mergedCampaigns.find((c) => c.id === selectedId) || null;
   const activeCount = mergedCampaigns.filter((c) => c.status === 'ACTIVE').length;
