@@ -96,8 +96,8 @@ export async function getMetaOverview(customer) {
   }
 
   const insightsFields = 'spend,impressions,reach,clicks,ctr,cpc,cpm,actions';
-  const insightsUrl = `${GRAPH_BASE}/${actId}/insights?fields=${insightsFields}&date_preset=last_30d&access_token=${encodeURIComponent(token)}`;
-  const campaignsUrl = `${GRAPH_BASE}/${actId}/campaigns?fields=id,name,status,objective,insights.date_preset(last_30d){spend,impressions,reach,clicks,ctr,cpc,cpm,actions}&limit=15&access_token=${encodeURIComponent(token)}`;
+  const insightsUrl = `${GRAPH_BASE}/${actId}/insights?fields=${insightsFields}&date_preset=maximum&access_token=${encodeURIComponent(token)}`;
+  const campaignsUrl = `${GRAPH_BASE}/${actId}/campaigns?fields=id,name,status,objective,insights.date_preset(maximum){spend,impressions,reach,clicks,ctr,cpc,cpm,actions}&limit=25&access_token=${encodeURIComponent(token)}`;
 
   const [insightsRes, campaignsRes] = await Promise.all([
     fetch(insightsUrl),
