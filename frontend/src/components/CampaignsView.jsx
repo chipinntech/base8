@@ -219,7 +219,10 @@ export default function CampaignsView({ customer, metaData, onCustomerUpdated, o
 
   function getFinalDestination() {
     if (destinationType === 'whatsapp') {
-      const phoneDigits = (whatsappPhone || customer?.whatsappNumber || '233241234567').replace(/[^0-9]/g, '');
+      let phoneDigits = (whatsappPhone || customer?.whatsappNumber || '233241234567').replace(/[^0-9]/g, '');
+      if (phoneDigits.startsWith('0') && phoneDigits.length === 10) {
+        phoneDigits = `233${phoneDigits.slice(1)}`;
+      }
       const msgParam = whatsappMsg.trim() ? `?text=${encodeURIComponent(whatsappMsg.trim())}` : '';
       return {
         type: 'whatsapp',
