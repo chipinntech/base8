@@ -370,8 +370,6 @@ export default function CampaignsView({ customer, metaData, onCustomerUpdated, o
   }
 
   async function toggleStatus(campaign) {
-    const isCustom = customCampaigns.some((c) => c.id === campaign.id);
-    if (!isCustom) return;
     setManagingId(campaign.id);
     try {
       const nextStatus = campaign.status === 'ACTIVE' ? 'PAUSED' : 'ACTIVE';
@@ -379,7 +377,7 @@ export default function CampaignsView({ customer, metaData, onCustomerUpdated, o
         method: 'PATCH',
         body: JSON.stringify({ status: nextStatus }),
       });
-      onCustomerUpdated(res.customer);
+      if (res.customer) onCustomerUpdated(res.customer);
     } finally {
       setManagingId(null);
     }
@@ -552,41 +550,39 @@ export default function CampaignsView({ customer, metaData, onCustomerUpdated, o
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={managingId === selectedCampaign.id}
+              onClick={() => toggleStatus(selectedCampaign)}
+              className="inline-flex items-center gap-1.5 text-xs font-semibold px-4 py-2 rounded-full bg-white hover:bg-slate-50 border border-slate-200 text-slate-800 shadow-xs cursor-pointer transition-colors disabled:opacity-50"
+            >
+              {isActive ? (
+                <>
+                  <Pause className="w-3.5 h-3.5 text-amber-600" /> {managingId === selectedCampaign.id ? 'Pausing...' : 'Pause'}
+                </>
+              ) : (
+                <>
+                  <Play className="w-3.5 h-3.5 text-emerald-600" /> {managingId === selectedCampaign.id ? 'Resuming...' : 'Resume'}
+                </>
+              )}
+            </button>
             {isCustom && (
-              <>
-                <button
-                  type="button"
-                  disabled={managingId === selectedCampaign.id}
-                  onClick={() => toggleStatus(selectedCampaign)}
-                  className="inline-flex items-center gap-1.5 text-xs font-semibold px-4 py-2 rounded-full bg-white hover:bg-slate-50 border border-slate-200 text-slate-800 shadow-xs cursor-pointer transition-colors disabled:opacity-50"
-                >
-                  {isActive ? (
-                    <>
-                      <Pause className="w-3.5 h-3.5 text-amber-600" /> {managingId === selectedCampaign.id ? 'Pausing...' : 'Pause'}
-                    </>
-                  ) : (
-                    <>
-                      <Play className="w-3.5 h-3.5 text-emerald-600" /> {managingId === selectedCampaign.id ? 'Resuming...' : 'Resume'}
-                    </>
-                  )}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => openEditCampaign(selectedCampaign)}
-                  className="inline-flex items-center gap-1.5 text-xs font-semibold px-3.5 py-2 rounded-full bg-white hover:bg-slate-50 border border-slate-200 text-slate-700 shadow-xs cursor-pointer transition-colors"
-                >
-                  <Pencil className="w-3.5 h-3.5 text-slate-500" /> Edit
-                </button>
-                <button
-                  type="button"
-                  disabled={managingId === selectedCampaign.id}
-                  onClick={() => setConfirmDeleteCampaign(selectedCampaign)}
-                  className="inline-flex items-center gap-1.5 text-xs font-semibold px-3.5 py-2 rounded-full bg-red-50 hover:bg-red-100 border border-red-200 text-red-700 shadow-xs cursor-pointer transition-colors disabled:opacity-50"
-                >
-                  <Trash2 className="w-3.5 h-3.5" /> Delete
-                </button>
-              </>
+              <button
+                type="button"
+                onClick={() => openEditCampaign(selectedCampaign)}
+                className="inline-flex items-center gap-1.5 text-xs font-semibold px-3.5 py-2 rounded-full bg-white hover:bg-slate-50 border border-slate-200 text-slate-700 shadow-xs cursor-pointer transition-colors"
+              >
+                <Pencil className="w-3.5 h-3.5 text-slate-500" /> Edit
+              </button>
             )}
+            <button
+              type="button"
+              disabled={managingId === selectedCampaign.id}
+              onClick={() => setConfirmDeleteCampaign(selectedCampaign)}
+              className="inline-flex items-center gap-1.5 text-xs font-semibold px-3.5 py-2 rounded-full bg-red-50 hover:bg-red-100 border border-red-200 text-red-700 shadow-xs cursor-pointer transition-colors disabled:opacity-50"
+            >
+              <Trash2 className="w-3.5 h-3.5" /> Delete
+            </button>
             <a
               href={selectedCampaign.destinationUrl || `/f/${customer.funnel?.slug || 'store'}`}
               target="_blank"
@@ -1075,31 +1071,31 @@ export default function CampaignsView({ customer, metaData, onCustomerUpdated, o
                   </div>
 
                   {/* Quick Campaign Management Controls */}
-                  {customCampaigns.some((cc) => cc.id === c.id) && (
-                    <div
-                      onClick={(e) => e.stopPropagation()}
-                      className="pt-2.5 border-t border-slate-100 flex items-center justify-between gap-2"
+                  <div
+                    onClick={(e) => e.stopPropagation()}
+                    className="pt-2.5 border-t border-slate-100 flex items-center justify-between gap-2"
+                  >
+                    <button
+                      type="button"
+                      disabled={managingId === c.id}
+                      onClick={() => toggleStatus(c)}
+                      className={`flex-1 inline-flex items-center justify-center gap-1.5 text-[11px] font-bold py-1.5 px-2.5 rounded-lg border transition-colors cursor-pointer disabled:opacity-50 ${
+                        isActive
+                          ? 'bg-amber-50 hover:bg-amber-100 border-amber-200 text-amber-800'
+                          : 'bg-emerald-50 hover:bg-emerald-100 border-emerald-200 text-emerald-800'
+                      }`}
                     >
-                      <button
-                        type="button"
-                        disabled={managingId === c.id}
-                        onClick={() => toggleStatus(c)}
-                        className={`flex-1 inline-flex items-center justify-center gap-1.5 text-[11px] font-bold py-1.5 px-2.5 rounded-lg border transition-colors cursor-pointer disabled:opacity-50 ${
-                          isActive
-                            ? 'bg-amber-50 hover:bg-amber-100 border-amber-200 text-amber-800'
-                            : 'bg-emerald-50 hover:bg-emerald-100 border-emerald-200 text-emerald-800'
-                        }`}
-                      >
-                        {isActive ? (
-                          <>
-                            <Pause className="w-3 h-3" /> Pause
-                          </>
-                        ) : (
-                          <>
-                            <Play className="w-3 h-3" /> Resume
-                          </>
-                        )}
-                      </button>
+                      {isActive ? (
+                        <>
+                          <Pause className="w-3 h-3" /> Pause
+                        </>
+                      ) : (
+                        <>
+                          <Play className="w-3 h-3" /> Resume
+                        </>
+                      )}
+                    </button>
+                    {customCampaigns.some((cc) => cc.id === c.id) && (
                       <button
                         type="button"
                         onClick={() => openEditCampaign(c)}
@@ -1108,17 +1104,17 @@ export default function CampaignsView({ customer, metaData, onCustomerUpdated, o
                       >
                         <Pencil className="w-3 h-3" /> Edit
                       </button>
-                      <button
-                        type="button"
-                        disabled={managingId === c.id}
-                        onClick={() => setConfirmDeleteCampaign(c)}
-                        title="Delete campaign"
-                        className="inline-flex items-center justify-center p-1.5 rounded-lg bg-red-50 hover:bg-red-100 border border-red-200 text-red-600 transition-colors cursor-pointer disabled:opacity-50"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                  )}
+                    )}
+                    <button
+                      type="button"
+                      disabled={managingId === c.id}
+                      onClick={() => setConfirmDeleteCampaign(c)}
+                      title="Delete campaign"
+                      className="inline-flex items-center justify-center p-1.5 rounded-lg bg-red-50 hover:bg-red-100 border border-red-200 text-red-600 transition-colors cursor-pointer disabled:opacity-50"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
                 </div>
               </div>
             );

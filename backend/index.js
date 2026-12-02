@@ -1136,12 +1136,22 @@ app.patch('/api/customers/:id/campaigns/:campaignId', async (req, res) => {
     return res.status(404).json({ error: 'Customer not found' });
   }
   const campaigns = db.customers[idx].campaigns || [];
-  const cIdx = campaigns.findIndex((c) => c.id === req.params.campaignId);
+  const cIdx = campaigns.findIndex((c) => c.id === req.params.campaignId || c.metaCampaignId === req.params.campaignId);
+  const { status, name, budget, durationDays } = req.body || {};
+
   if (cIdx === -1) {
-    return res.status(404).json({ error: 'Campaign not found' });
+    // Handle direct Meta-synced campaign not stored in local array
+    const metaSync = await updateMetaCampaignStatus(db.customers[idx], req.params.campaignId, {
+      status: status ? (String(status).toUpperCase() === 'PAUSED' ? 'PAUSED' : 'ACTIVE') : undefined,
+      name: name ? String(name).trim() : undefined,
+    });
+    return res.json({
+      campaign: { id: req.params.campaignId, status: status || 'ACTIVE', name },
+      metaSync,
+      customer: sanitizeCustomer(db.customers[idx]),
+    });
   }
 
-  const { status, name, budget, durationDays } = req.body || {};
   if (status) {
     campaigns[cIdx].status = String(status).toUpperCase() === 'PAUSED' ? 'PAUSED' : 'ACTIVE';
   }
@@ -1174,9 +1184,11 @@ app.delete('/api/customers/:id/campaigns/:campaignId', async (req, res) => {
     return res.status(404).json({ error: 'Customer not found' });
   }
   const campaigns = db.customers[idx].campaigns || [];
-  const cIdx = campaigns.findIndex((c) => c.id === req.params.campaignId);
+  const cIdx = campaigns.findIndex((c) => c.id === req.params.campaignId || c.metaCampaignId === req.params.campaignId);
+
   if (cIdx === -1) {
-    return res.status(404).json({ error: 'Campaign not found' });
+    const metaDelete = await deleteMetaCampaign(db.customers[idx], req.params.campaignId);
+    return res.json({ ok: true, deletedId: req.params.campaignId, metaDelete, customer: sanitizeCustomer(db.customers[idx]) });
   }
 
   const [removed] = campaigns.splice(cIdx, 1);

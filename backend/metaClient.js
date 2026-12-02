@@ -264,7 +264,7 @@ export async function pushCampaignToMeta(customer, campaign) {
     // 1. Create Campaign (ACTIVE immediately so funded merchants start delivering without manual approval)
     const campaignPayload = {
       name: campaign.name,
-      objective: campaign.goal === 'WhatsApp Orders' ? 'OUTCOME_LEADS' : 'OUTCOME_SALES',
+      objective: 'OUTCOME_TRAFFIC',
       status: 'ACTIVE',
       special_ad_categories: ['NONE'],
       is_adset_budget_sharing_enabled: false,
@@ -332,10 +332,10 @@ export async function pushCampaignToMeta(customer, campaign) {
       campaign_id: metaCampaignId,
       daily_budget: dailyBudgetCents,
       billing_event: 'IMPRESSIONS',
-      optimization_goal: campaign.destinationType === 'whatsapp' ? 'CONVERSATIONS' : 'LINK_CLICKS',
+      optimization_goal: 'LINK_CLICKS',
       bid_strategy: 'LOWEST_COST_WITHOUT_CAP',
       status: 'ACTIVE',
-      destination_type: campaign.destinationType === 'whatsapp' ? 'WHATSAPP' : 'WEBSITE',
+      destination_type: 'WEBSITE',
       targeting: targetingObj,
     };
 
