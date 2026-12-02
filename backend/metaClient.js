@@ -473,3 +473,58 @@ export async function pushCampaignToMeta(customer, campaign) {
     };
   }
 }
+
+function getMetaTokenForCustomer(customer) {
+  return String(
+    customer?.useCustomMeta && customer?.metaAccessToken
+      ? customer.metaAccessToken
+      : (process.env.META_ACCESS_TOKEN || customer?.metaAccessToken || '')
+  ).trim();
+}
+
+export async function updateMetaCampaignStatus(customer, metaCampaignId, updates = {}) {
+  const token = getMetaTokenForCustomer(customer);
+  if (!token || !metaCampaignId) {
+    return { synced: false, notice: 'Missing Meta token or campaign ID.' };
+  }
+  try {
+    const payload = {};
+    if (updates.status) payload.status = updates.status === 'PAUSED' ? 'PAUSED' : 'ACTIVE';
+    if (updates.name) payload.name = String(updates.name).trim();
+    if (Object.keys(payload).length === 0) return { synced: true };
+
+    const res = await fetch(`${GRAPH_BASE}/${metaCampaignId}?access_token=${encodeURIComponent(token)}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok || json.error) {
+      throw new Error(json?.error?.message || `Meta update failed (${res.status})`);
+    }
+    return { synced: true };
+  } catch (err) {
+    console.warn('[Meta Campaign Update Warning]:', err.message);
+    return { synced: false, notice: err.message };
+  }
+}
+
+export async function deleteMetaCampaign(customer, metaCampaignId) {
+  const token = getMetaTokenForCustomer(customer);
+  if (!token || !metaCampaignId) {
+    return { synced: false, notice: 'Missing Meta token or campaign ID.' };
+  }
+  try {
+    const res = await fetch(`${GRAPH_BASE}/${metaCampaignId}?access_token=${encodeURIComponent(token)}`, {
+      method: 'DELETE',
+    });
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok || json.error) {
+      throw new Error(json?.error?.message || `Meta delete failed (${res.status})`);
+    }
+    return { synced: true };
+  } catch (err) {
+    console.warn('[Meta Campaign Delete Warning]:', err.message);
+    return { synced: false, notice: err.message };
+  }
+}

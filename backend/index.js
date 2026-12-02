@@ -1,7 +1,7 @@
 import express from 'express';
 import cors from 'cors';
 import { initDb, readDb, writeDb, saveDb } from './store.js';
-import { getMetaOverview, sendMetaConversionEvent, pushCampaignToMeta } from './metaClient.js';
+import { getMetaOverview, sendMetaConversionEvent, pushCampaignToMeta, updateMetaCampaignStatus, deleteMetaCampaign } from './metaClient.js';
 import {
   hashPassword,
   verifyPassword,
@@ -1140,11 +1140,53 @@ app.patch('/api/customers/:id/campaigns/:campaignId', async (req, res) => {
   if (cIdx === -1) {
     return res.status(404).json({ error: 'Campaign not found' });
   }
-  if (req.body?.status) {
-    campaigns[cIdx].status = String(req.body.status);
+
+  const { status, name, budget, durationDays } = req.body || {};
+  if (status) {
+    campaigns[cIdx].status = String(status).toUpperCase() === 'PAUSED' ? 'PAUSED' : 'ACTIVE';
   }
+  if (name !== undefined && String(name).trim()) {
+    campaigns[cIdx].name = String(name).trim();
+  }
+  if (budget !== undefined && Number(budget) > 0) {
+    campaigns[cIdx].budget = Number(budget);
+  }
+  if (durationDays !== undefined && Number(durationDays) > 0) {
+    campaigns[cIdx].durationDays = Number(durationDays);
+  }
+
+  let metaSync = null;
+  if (campaigns[cIdx].metaCampaignId && (status || name)) {
+    metaSync = await updateMetaCampaignStatus(db.customers[idx], campaigns[cIdx].metaCampaignId, {
+      status: campaigns[cIdx].status,
+      name: campaigns[cIdx].name,
+    });
+  }
+
   await saveDb(db);
-  res.json({ campaign: campaigns[cIdx], customer: sanitizeCustomer(db.customers[idx]) });
+  res.json({ campaign: campaigns[cIdx], metaSync, customer: sanitizeCustomer(db.customers[idx]) });
+});
+
+app.delete('/api/customers/:id/campaigns/:campaignId', async (req, res) => {
+  const db = readDb();
+  const idx = db.customers.findIndex((c) => c.id === req.params.id);
+  if (idx === -1) {
+    return res.status(404).json({ error: 'Customer not found' });
+  }
+  const campaigns = db.customers[idx].campaigns || [];
+  const cIdx = campaigns.findIndex((c) => c.id === req.params.campaignId);
+  if (cIdx === -1) {
+    return res.status(404).json({ error: 'Campaign not found' });
+  }
+
+  const [removed] = campaigns.splice(cIdx, 1);
+  let metaDelete = null;
+  if (removed?.metaCampaignId) {
+    metaDelete = await deleteMetaCampaign(db.customers[idx], removed.metaCampaignId);
+  }
+
+  await saveDb(db);
+  res.json({ ok: true, deletedId: removed.id, metaDelete, customer: sanitizeCustomer(db.customers[idx]) });
 });
 
 app.post('/api/customers/:id/orders', (req, res) => {

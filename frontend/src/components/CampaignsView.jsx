@@ -22,6 +22,7 @@ import {
   MessageCircle,
   MousePointerClick,
   Pause,
+  Pencil,
   Play,
   Plus,
   Rocket,
@@ -33,6 +34,7 @@ import {
   Sparkles,
   Store,
   Target,
+  Trash2,
   Upload,
   Users,
   X,
@@ -175,6 +177,13 @@ export default function CampaignsView({ customer, metaData, onCustomerUpdated, o
   const [aspectRatio, setAspectRatio] = useState('1:1'); // '1:1' | '4:5' | '9:16' | '16:9'
   const [showAdPreviewModal, setShowAdPreviewModal] = useState(false);
   const [previewPlacement, setPreviewPlacement] = useState('instagram_feed'); // 'instagram_feed' | 'instagram_story' | 'whatsapp'
+  const [managingId, setManagingId] = useState(null);
+  const [confirmDeleteCampaign, setConfirmDeleteCampaign] = useState(null);
+  const [editingCampaign, setEditingCampaign] = useState(null);
+  const [editName, setEditName] = useState('');
+  const [editBudget, setEditBudget] = useState('');
+  const [editDuration, setEditDuration] = useState('');
+  const [savingEdit, setSavingEdit] = useState(false);
 
   if (!customer) return null;
 
@@ -363,12 +372,65 @@ export default function CampaignsView({ customer, metaData, onCustomerUpdated, o
   async function toggleStatus(campaign) {
     const isCustom = customCampaigns.some((c) => c.id === campaign.id);
     if (!isCustom) return;
-    const nextStatus = campaign.status === 'ACTIVE' ? 'PAUSED' : 'ACTIVE';
-    const res = await apiFetch(`/api/customers/${customer.id}/campaigns/${campaign.id}`, {
-      method: 'PATCH',
-      body: JSON.stringify({ status: nextStatus }),
-    });
-    onCustomerUpdated(res.customer);
+    setManagingId(campaign.id);
+    try {
+      const nextStatus = campaign.status === 'ACTIVE' ? 'PAUSED' : 'ACTIVE';
+      const res = await apiFetch(`/api/customers/${customer.id}/campaigns/${campaign.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ status: nextStatus }),
+      });
+      onCustomerUpdated(res.customer);
+    } finally {
+      setManagingId(null);
+    }
+  }
+
+  async function handleDeleteCampaign(campaign) {
+    if (!campaign) return;
+    setManagingId(campaign.id);
+    try {
+      const res = await apiFetch(`/api/customers/${customer.id}/campaigns/${campaign.id}`, {
+        method: 'DELETE',
+      });
+      if (res.customer) {
+        onCustomerUpdated(res.customer);
+      }
+      if (selectedId === campaign.id) {
+        setSelectedId(null);
+      }
+      setConfirmDeleteCampaign(null);
+    } finally {
+      setManagingId(null);
+    }
+  }
+
+  function openEditCampaign(campaign) {
+    setEditingCampaign(campaign);
+    setEditName(campaign.name || '');
+    setEditBudget(String(campaign.budget || 500));
+    setEditDuration(String(campaign.durationDays || 7));
+  }
+
+  async function handleSaveEditCampaign(e) {
+    e.preventDefault();
+    if (!editingCampaign || !editName.trim()) return;
+    setSavingEdit(true);
+    try {
+      const res = await apiFetch(`/api/customers/${customer.id}/campaigns/${editingCampaign.id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({
+          name: editName.trim(),
+          budget: Number(editBudget || 500),
+          durationDays: Number(editDuration || 7),
+        }),
+      });
+      if (res.customer) {
+        onCustomerUpdated(res.customer);
+      }
+      setEditingCampaign(null);
+    } finally {
+      setSavingEdit(false);
+    }
   }
 
   // DETAIL PAGE VIEW
@@ -489,23 +551,41 @@ export default function CampaignsView({ customer, metaData, onCustomerUpdated, o
             </div>
           </div>
 
-          <div className="flex items-center gap-2.5">
+          <div className="flex flex-wrap items-center gap-2">
             {isCustom && (
-              <button
-                type="button"
-                onClick={() => toggleStatus(selectedCampaign)}
-                className="inline-flex items-center gap-1.5 text-xs font-semibold px-4 py-2 rounded-full bg-white hover:bg-slate-50 border border-slate-200 text-slate-800 shadow-xs cursor-pointer transition-colors"
-              >
-                {isActive ? (
-                  <>
-                    <Pause className="w-3.5 h-3.5 text-slate-600" /> Pause Campaign
-                  </>
-                ) : (
-                  <>
-                    <Play className="w-3.5 h-3.5 text-emerald-600" /> Resume Campaign
-                  </>
-                )}
-              </button>
+              <>
+                <button
+                  type="button"
+                  disabled={managingId === selectedCampaign.id}
+                  onClick={() => toggleStatus(selectedCampaign)}
+                  className="inline-flex items-center gap-1.5 text-xs font-semibold px-4 py-2 rounded-full bg-white hover:bg-slate-50 border border-slate-200 text-slate-800 shadow-xs cursor-pointer transition-colors disabled:opacity-50"
+                >
+                  {isActive ? (
+                    <>
+                      <Pause className="w-3.5 h-3.5 text-amber-600" /> {managingId === selectedCampaign.id ? 'Pausing...' : 'Pause'}
+                    </>
+                  ) : (
+                    <>
+                      <Play className="w-3.5 h-3.5 text-emerald-600" /> {managingId === selectedCampaign.id ? 'Resuming...' : 'Resume'}
+                    </>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => openEditCampaign(selectedCampaign)}
+                  className="inline-flex items-center gap-1.5 text-xs font-semibold px-3.5 py-2 rounded-full bg-white hover:bg-slate-50 border border-slate-200 text-slate-700 shadow-xs cursor-pointer transition-colors"
+                >
+                  <Pencil className="w-3.5 h-3.5 text-slate-500" /> Edit
+                </button>
+                <button
+                  type="button"
+                  disabled={managingId === selectedCampaign.id}
+                  onClick={() => setConfirmDeleteCampaign(selectedCampaign)}
+                  className="inline-flex items-center gap-1.5 text-xs font-semibold px-3.5 py-2 rounded-full bg-red-50 hover:bg-red-100 border border-red-200 text-red-700 shadow-xs cursor-pointer transition-colors disabled:opacity-50"
+                >
+                  <Trash2 className="w-3.5 h-3.5" /> Delete
+                </button>
+              </>
             )}
             <a
               href={selectedCampaign.destinationUrl || `/f/${customer.funnel?.slug || 'store'}`}
@@ -969,7 +1049,7 @@ export default function CampaignsView({ customer, metaData, onCustomerUpdated, o
                     </h3>
                   </div>
 
-                  <div className="pt-3 border-t border-slate-100 grid grid-cols-3 gap-2 text-center bg-slate-50/50 -mx-4 -mb-4 p-3.5">
+                  <div className="pt-3 border-t border-slate-100 grid grid-cols-3 gap-2 text-center bg-slate-50/50 -mx-4 px-4 py-3">
                     <div>
                       <div className="text-[10px] uppercase font-bold tracking-wider text-slate-400">Spend</div>
                       <div className="text-xs font-bold text-slate-900 font-mono mt-0.5">
@@ -993,6 +1073,52 @@ export default function CampaignsView({ customer, metaData, onCustomerUpdated, o
                       </div>
                     </div>
                   </div>
+
+                  {/* Quick Campaign Management Controls */}
+                  {customCampaigns.some((cc) => cc.id === c.id) && (
+                    <div
+                      onClick={(e) => e.stopPropagation()}
+                      className="pt-2.5 border-t border-slate-100 flex items-center justify-between gap-2"
+                    >
+                      <button
+                        type="button"
+                        disabled={managingId === c.id}
+                        onClick={() => toggleStatus(c)}
+                        className={`flex-1 inline-flex items-center justify-center gap-1.5 text-[11px] font-bold py-1.5 px-2.5 rounded-lg border transition-colors cursor-pointer disabled:opacity-50 ${
+                          isActive
+                            ? 'bg-amber-50 hover:bg-amber-100 border-amber-200 text-amber-800'
+                            : 'bg-emerald-50 hover:bg-emerald-100 border-emerald-200 text-emerald-800'
+                        }`}
+                      >
+                        {isActive ? (
+                          <>
+                            <Pause className="w-3 h-3" /> Pause
+                          </>
+                        ) : (
+                          <>
+                            <Play className="w-3 h-3" /> Resume
+                          </>
+                        )}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => openEditCampaign(c)}
+                        title="Edit campaign name or budget"
+                        className="inline-flex items-center justify-center gap-1 text-[11px] font-semibold py-1.5 px-2.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 transition-colors cursor-pointer"
+                      >
+                        <Pencil className="w-3 h-3" /> Edit
+                      </button>
+                      <button
+                        type="button"
+                        disabled={managingId === c.id}
+                        onClick={() => setConfirmDeleteCampaign(c)}
+                        title="Delete campaign"
+                        className="inline-flex items-center justify-center p-1.5 rounded-lg bg-red-50 hover:bg-red-100 border border-red-200 text-red-600 transition-colors cursor-pointer disabled:opacity-50"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  )}
                 </div>
               </div>
             );
@@ -2231,6 +2357,114 @@ export default function CampaignsView({ customer, metaData, onCustomerUpdated, o
               </button>
             </div>
 
+          </div>
+        </div>
+      )}
+
+      {/* Edit Campaign Modal */}
+      {editingCampaign && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-xs">
+          <form
+            onSubmit={handleSaveEditCampaign}
+            className="bg-white rounded-2xl border border-slate-200 shadow-xl w-full max-w-md p-6 space-y-4"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-base font-bold text-slate-900">Edit Campaign</h3>
+              <button
+                type="button"
+                onClick={() => setEditingCampaign(null)}
+                className="p-1 rounded-md text-slate-400 hover:text-slate-700 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">Campaign Name</label>
+              <input
+                type="text"
+                required
+                value={editName}
+                onChange={(e) => setEditName(e.target.value)}
+                className="w-full text-sm px-3.5 py-2 rounded-xl border border-slate-200 focus:outline-none focus:border-slate-950"
+              />
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">Budget (GHS ₵)</label>
+                <input
+                  type="number"
+                  min="10"
+                  required
+                  value={editBudget}
+                  onChange={(e) => setEditBudget(e.target.value)}
+                  className="w-full text-sm px-3.5 py-2 rounded-xl border border-slate-200 font-mono focus:outline-none focus:border-slate-950"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">Duration (Days)</label>
+                <input
+                  type="number"
+                  min="1"
+                  max="90"
+                  required
+                  value={editDuration}
+                  onChange={(e) => setEditDuration(e.target.value)}
+                  className="w-full text-sm px-3.5 py-2 rounded-xl border border-slate-200 font-mono focus:outline-none focus:border-slate-950"
+                />
+              </div>
+            </div>
+            <div className="pt-2 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setEditingCampaign(null)}
+                className="px-4 py-2 rounded-xl border border-slate-200 text-xs font-semibold text-slate-600 hover:bg-slate-50 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={savingEdit}
+                className="px-5 py-2 rounded-xl bg-slate-950 hover:bg-slate-800 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+              >
+                {savingEdit ? 'Saving...' : 'Save Changes'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Delete Campaign Confirmation Modal */}
+      {confirmDeleteCampaign && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-xs">
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-xl w-full max-w-sm p-6 space-y-4">
+            <div className="flex items-start gap-3">
+              <div className="w-10 h-10 rounded-xl bg-red-50 text-red-600 flex items-center justify-center shrink-0">
+                <Trash2 className="w-5 h-5" />
+              </div>
+              <div>
+                <h3 className="text-sm font-bold text-slate-900">Delete Campaign?</h3>
+                <p className="text-xs text-slate-500 mt-1 leading-relaxed">
+                  Are you sure you want to delete <strong>{confirmDeleteCampaign.name}</strong>? This will also remove it from Meta Ads Manager if synced.
+                </p>
+              </div>
+            </div>
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setConfirmDeleteCampaign(null)}
+                className="px-4 py-2 rounded-xl border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={managingId === confirmDeleteCampaign.id}
+                onClick={() => handleDeleteCampaign(confirmDeleteCampaign)}
+                className="px-4 py-2 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+              >
+                {managingId === confirmDeleteCampaign.id ? 'Deleting...' : 'Delete Campaign'}
+              </button>
+            </div>
           </div>
         </div>
       )}
