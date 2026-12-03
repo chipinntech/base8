@@ -2405,7 +2405,17 @@ export default function StorefrontView({ customer, onCustomerUpdated }) {
                         )}
                       </td>
                       <td className="px-4 py-3 font-medium text-slate-800 max-w-xs">
-                        {o.items}
+                        {Array.isArray(o.items)
+                          ? o.items
+                              .map((it) =>
+                                it && typeof it === 'object'
+                                  ? `${it.product_name || it.productName || 'Item'}${it.size ? ` (${it.size})` : ''}${it.quantity ? ` x${it.quantity}` : ''}`
+                                  : String(it || '')
+                              )
+                              .join(', ')
+                          : typeof o.items === 'object' && o.items !== null
+                          ? o.items.product_name || o.items.productName || JSON.stringify(o.items)
+                          : o.items}
                       </td>
                       <td className="px-4 py-3 font-mono font-black text-slate-900">
                         {formatGhs(o.amountGhs)}
@@ -2432,7 +2442,19 @@ export default function StorefrontView({ customer, onCustomerUpdated }) {
                       <td className="px-4 py-3 text-right">
                         <a
                           href={`https://wa.me/${o.customerPhone?.replace(/\D/g, '')}?text=${encodeURIComponent(
-                            `Hi ${o.customerName}, this is ${storeName}. Regarding your order ${o.orderCode || o.id} (${o.items}): `
+                            `Hi ${o.customerName}, this is ${storeName}. Regarding your order ${o.orderCode || o.id} (${
+                              Array.isArray(o.items)
+                                ? o.items
+                                    .map((it) =>
+                                      it && typeof it === 'object'
+                                        ? `${it.product_name || it.productName || 'Item'}${it.size ? ` (${it.size})` : ''}${it.quantity ? ` x${it.quantity}` : ''}`
+                                        : String(it || '')
+                                    )
+                                    .join(', ')
+                                : typeof o.items === 'object' && o.items !== null
+                                ? o.items.product_name || o.items.productName || ''
+                                : o.items
+                            }): `
                           )}`}
                           target="_blank"
                           rel="noreferrer"
