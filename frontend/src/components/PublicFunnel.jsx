@@ -1424,6 +1424,7 @@ function ExpressOfferFunnel({
 
   const [selectedSize, setSelectedSize] = useState(() => activeProduct?.sizes?.[0] || 'L');
   const [selectedColor, setSelectedColor] = useState(() => activeProduct?.colors?.[0]?.name || 'Default');
+  const [quantity, setQuantity] = useState(1);
   const [buyerPhone, setBuyerPhone] = useState('');
   const [buyerName, setBuyerName] = useState('');
   const [buyerLocation, setBuyerLocation] = useState('');
@@ -1448,6 +1449,7 @@ function ExpressOfferFunnel({
   }, [selectedProductIdx]);
 
   const displayPrice = activeProduct ? Number(activeProduct.price) : Number(funnel.priceGhs || 250);
+  const totalPrice = displayPrice * quantity;
   const displayName = activeProduct ? activeProduct.name : (funnel.headline || storeName);
   const displayImage = activeProduct?.image_url || 'https://images.unsplash.com/photo-1509631179647-0177331693ae?auto=format&fit=crop&w=800&q=80';
   const brandGradient = `linear-gradient(135deg, ${brandPrimary} 0%, ${brandSecondary} 100%)`;
@@ -1467,7 +1469,7 @@ function ExpressOfferFunnel({
         method: 'POST',
         body: JSON.stringify({
           productName: displayName,
-          priceGhs: displayPrice,
+          priceGhs: totalPrice,
           customerPhone: buyerPhone.trim(),
           customerName: buyerName.trim() || 'Express Buyer',
           location: buyerLocation.trim() || 'To be confirmed on WhatsApp',
@@ -1481,9 +1483,9 @@ function ExpressOfferFunnel({
                   color: selectedColor,
                   size: selectedSize,
                   fit: 'Standard',
-                  quantity: 1,
+                  quantity,
                   unit_price: displayPrice,
-                  line_total: displayPrice,
+                  line_total: totalPrice,
                 },
               ]
             : undefined,
@@ -1494,7 +1496,7 @@ function ExpressOfferFunnel({
       if (window.fbq) {
         window.fbq('track', 'Lead', {
           content_name: displayName,
-          value: displayPrice,
+          value: totalPrice,
           currency: 'GHS',
         });
       }
@@ -1512,8 +1514,8 @@ function ExpressOfferFunnel({
     const msg = [
       `Hi ${storeName}! I just reserved an Express Order on Base 8:`,
       `Order Code: *${confirmedOrder?.orderCode || ''}*`,
-      `Item: *${displayName}*${selectedSize ? ` (Size ${selectedSize})` : ''}${selectedColor && selectedColor !== 'Default' ? ` - ${selectedColor}` : ''}`,
-      `Price: *${formatGhs(displayPrice)}* (Pay on Delivery)`,
+      `Item: *${displayName}*${selectedSize ? ` (Size ${selectedSize})` : ''}${selectedColor && selectedColor !== 'Default' ? ` - ${selectedColor}` : ''} x${quantity}`,
+      `Price: *${formatGhs(totalPrice)}* (Pay on Delivery)`,
       `My Number: ${buyerPhone}`,
       buyerLocation ? `Location: ${buyerLocation}` : '',
       `Please confirm delivery!`,
@@ -1632,9 +1634,11 @@ function ExpressOfferFunnel({
               </div>
               <div className="text-right shrink-0">
                 <div className="text-xl font-extrabold font-mono text-[#1D1417]">
-                  {formatGhs(displayPrice)}
+                  {formatGhs(totalPrice)}
                 </div>
-                <div className="text-[10px] font-semibold text-emerald-700">In Stock</div>
+                <div className="text-[10px] font-semibold text-emerald-700">
+                  {quantity > 1 ? `${quantity} pcs · ` : ''}In Stock
+                </div>
               </div>
             </div>
 
@@ -1688,6 +1692,32 @@ function ExpressOfferFunnel({
                 </div>
               </div>
             )}
+
+            {/* Quantity Stepper */}
+            <div className="flex items-center justify-between pt-1">
+              <div className="text-[11px] font-bold text-slate-700">Quantity</div>
+              <div className="inline-flex items-center rounded-xl border border-[#E4D9DD] bg-[#FAF8F6] p-0.5">
+                <button
+                  type="button"
+                  onClick={() => setQuantity((q) => Math.max(1, q - 1))}
+                  className="w-7 h-7 rounded-lg flex items-center justify-center text-slate-700 hover:bg-white transition cursor-pointer"
+                  aria-label="Decrease quantity"
+                >
+                  <Minus className="w-3.5 h-3.5" />
+                </button>
+                <span className="w-8 text-center text-xs font-extrabold font-mono text-[#1D1417]">
+                  {quantity}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setQuantity((q) => Math.min(20, q + 1))}
+                  className="w-7 h-7 rounded-lg flex items-center justify-center text-slate-700 hover:bg-white transition cursor-pointer"
+                  aria-label="Increase quantity"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
 
             {/* Confirmation Screen OR 1-Field Phone Capture Form */}
             {confirmedOrder ? (
