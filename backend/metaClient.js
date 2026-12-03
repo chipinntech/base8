@@ -282,16 +282,14 @@ export async function pushCampaignToMeta(customer, campaign) {
 
     const metaCampaignId = campJson.id;
 
-    // 2. Map Channel to Meta Placements (including native WhatsApp Status)
-    let publisherPlatforms = ['facebook', 'instagram', 'whatsapp'];
-    let whatsappPositions = ['status'];
+    // 2. Map Channel to Meta Placements
+    let publisherPlatforms = ['facebook', 'instagram'];
+    let whatsappPositions = [];
 
     if (campaign.channel?.includes('Instagram Only')) {
       publisherPlatforms = ['instagram'];
-      whatsappPositions = [];
     } else if (campaign.channel?.includes('Facebook Only')) {
       publisherPlatforms = ['facebook'];
-      whatsappPositions = [];
     } else if (campaign.channel?.includes('WhatsApp Status Only')) {
       publisherPlatforms = ['whatsapp'];
       whatsappPositions = ['status'];
@@ -327,24 +325,40 @@ export async function pushCampaignToMeta(customer, campaign) {
       targetingObj.whatsapp_positions = whatsappPositions;
     }
 
+    // Optimize for LANDING_PAGE_VIEWS (eliminates accidental link-click bots) or LINK_CLICKS for WhatsApp-only
+    const optimizationGoal = publisherPlatforms.includes('whatsapp') ? 'LINK_CLICKS' : 'LANDING_PAGE_VIEWS';
+
     const adSetPayload = {
       name: `${campaign.name} - Ad Set`,
       campaign_id: metaCampaignId,
       daily_budget: dailyBudgetCents,
       billing_event: 'IMPRESSIONS',
-      optimization_goal: 'LINK_CLICKS',
+      optimization_goal: optimizationGoal,
       bid_strategy: 'LOWEST_COST_WITHOUT_CAP',
       status: 'ACTIVE',
       destination_type: 'WEBSITE',
       targeting: targetingObj,
     };
 
-    const adSetRes = await fetch(`${GRAPH_BASE}/${actId}/adsets?access_token=${encodeURIComponent(token)}`, {
+    let adSetRes = await fetch(`${GRAPH_BASE}/${actId}/adsets?access_token=${encodeURIComponent(token)}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(adSetPayload),
     });
-    const adSetJson = await adSetRes.json();
+    let adSetJson = await adSetRes.json();
+
+    // Fallback to LINK_CLICKS if LANDING_PAGE_VIEWS is unsupported for a specific placement
+    if ((!adSetRes.ok || adSetJson.error) && optimizationGoal === 'LANDING_PAGE_VIEWS') {
+      console.warn('[Meta AdSet LPV Notice, retrying LINK_CLICKS]:', adSetJson?.error?.message || adSetRes.status);
+      adSetPayload.optimization_goal = 'LINK_CLICKS';
+      adSetRes = await fetch(`${GRAPH_BASE}/${actId}/adsets?access_token=${encodeURIComponent(token)}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(adSetPayload),
+      });
+      adSetJson = await adSetRes.json();
+    }
+
     if (!adSetRes.ok || adSetJson.error) {
       console.warn('[Meta AdSet Warning]:', adSetJson?.error?.message || adSetRes.status);
     }
@@ -393,7 +407,7 @@ export async function pushCampaignToMeta(customer, campaign) {
           message: campaign.adPrimaryText || campaign.name,
           name: campaign.adHeadline || 'Pay on Delivery • Same-Day Campus Drop',
           call_to_action: {
-            type: campaign.callToAction === 'ORDER_NOW' || campaign.callToAction === 'SEND_WHATSAPP_MESSAGE'
+            type: campaign.callToAction === 'ORDER_NOW'
               ? 'ORDER_NOW'
               : campaign.callToAction === 'SHOP_NOW'
                 ? 'SHOP_NOW'
