@@ -111,6 +111,9 @@ export default function StorefrontView({ customer, onCustomerUpdated }) {
   const [expressOfferLabel, setExpressOfferLabel] = useState("Today's Dispatch Batch");
   const [expressCountdownMode, setExpressCountdownMode] = useState('daily'); // 'daily' | 'custom'
   const [expressOfferEndsAt, setExpressOfferEndsAt] = useState('');
+  const [logoUrl, setLogoUrl] = useState('');
+  const [logoCompressing, setLogoCompressing] = useState(false);
+  const [logoCompressNotice, setLogoCompressNotice] = useState('');
   const [primaryColor, setPrimaryColor] = useState('#5B0B21');
   const [secondaryColor, setSecondaryColor] = useState('#8B1E3F');
   const [storeName, setStoreName] = useState('');
@@ -207,6 +210,7 @@ export default function StorefrontView({ customer, onCustomerUpdated }) {
     setExpressOfferLabel(f.expressOfferLabel || "Today's Dispatch Batch");
     setExpressCountdownMode(f.expressCountdownMode === 'custom' ? 'custom' : 'daily');
     setExpressOfferEndsAt(f.expressOfferEndsAt || '');
+    setLogoUrl(f.logoUrl || '');
     setPrimaryColor(f.primaryColor || '#5B0B21');
     setSecondaryColor(f.secondaryColor || '#8B1E3F');
     setStoreName(f.storeName || customer.name || 'Kente & Co. Boutique');
@@ -257,6 +261,7 @@ export default function StorefrontView({ customer, onCustomerUpdated }) {
             expressOfferLabel,
             expressCountdownMode,
             expressOfferEndsAt,
+            logoUrl,
             primaryColor,
             secondaryColor,
             storeName,
@@ -290,6 +295,7 @@ export default function StorefrontView({ customer, onCustomerUpdated }) {
         expressOfferLabel,
         expressCountdownMode,
         expressOfferEndsAt,
+        logoUrl,
         primaryColor,
         secondaryColor,
         storeName,
@@ -361,6 +367,37 @@ export default function StorefrontView({ customer, onCustomerUpdated }) {
     setProdSizes(Array.isArray(p.sizes) ? p.sizes : ['S', 'M', 'L', 'XL']);
     setProdCompressNotice('');
     setShowAddProduct(true);
+  };
+
+  const handleLogoUpload = async (e) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setLogoCompressing(true);
+    setLogoCompressNotice('Compressing logo...');
+    try {
+      const result = await compressImage(file, { maxWidth: 400, maxHeight: 400, quality: 0.85 });
+      setLogoUrl(result.dataUrl);
+      setLogoCompressNotice(
+        `Optimized: ${formatBytes(result.originalSize)} → ${formatBytes(result.compressedSize)} (${result.reductionRatio} smaller)`
+      );
+      persistFunnelChanges({ logoUrl: result.dataUrl });
+    } catch (err) {
+      console.warn('Logo compression error, using raw file:', err);
+      const reader = new FileReader();
+      reader.onload = () => {
+        setLogoUrl(reader.result);
+        persistFunnelChanges({ logoUrl: reader.result });
+      };
+      reader.readAsDataURL(file);
+    } finally {
+      setLogoCompressing(false);
+    }
+  };
+
+  const handleRemoveLogo = () => {
+    setLogoUrl('');
+    setLogoCompressNotice('');
+    persistFunnelChanges({ logoUrl: '' });
   };
 
   const handleProductImageUpload = async (e) => {
@@ -758,12 +795,20 @@ export default function StorefrontView({ customer, onCustomerUpdated }) {
                   {/* Boutique Header */}
                   <header className="sticky top-[27px] z-20 bg-white/95 backdrop-blur-md border-b border-stone-200/80 px-3.5 py-2.5 flex items-center justify-between shadow-2xs">
                     <div className="flex items-center gap-2">
-                      <div
-                        className="w-7 h-7 rounded-lg flex items-center justify-center text-white font-black text-xs shadow-xs"
-                        style={{ background: brandGradient }}
-                      >
-                        {storeName.charAt(0) || 'B'}
-                      </div>
+                      {logoUrl ? (
+                        <img
+                          src={logoUrl}
+                          alt={storeName}
+                          className="w-7 h-7 rounded-lg object-cover border border-stone-200 shadow-xs shrink-0 bg-white"
+                        />
+                      ) : (
+                        <div
+                          className="w-7 h-7 rounded-lg flex items-center justify-center text-white font-black text-xs shadow-xs shrink-0"
+                          style={{ background: brandGradient }}
+                        >
+                          {storeName.charAt(0) || 'B'}
+                        </div>
+                      )}
                       <div className="min-w-0">
                         <span className="text-xs font-black tracking-tight text-stone-900 block truncate leading-none">
                           {storeName}
@@ -1574,6 +1619,65 @@ export default function StorefrontView({ customer, onCustomerUpdated }) {
                         </p>
                       </div>
                     )}
+                  </div>
+
+                  {/* Store Logo Upload & Compression */}
+                  <div className="p-4 rounded-2xl bg-[#F5F5F7] border border-slate-200/90 space-y-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <div>
+                        <label className="block text-xs font-bold text-slate-900">
+                          Store Logo
+                        </label>
+                        <p className="text-[11px] text-slate-500">
+                          Shown in your storefront header. Automatically compressed for fast mobile loading.
+                        </p>
+                      </div>
+                      {logoUrl && (
+                        <button
+                          type="button"
+                          onClick={handleRemoveLogo}
+                          className="text-[11px] font-semibold text-slate-500 hover:text-red-600 transition cursor-pointer shrink-0"
+                        >
+                          Remove
+                        </button>
+                      )}
+                    </div>
+
+                    <div className="flex items-center gap-3">
+                      {logoUrl ? (
+                        <img
+                          src={logoUrl}
+                          alt="Store logo preview"
+                          className="w-12 h-12 rounded-xl object-cover border border-slate-200 bg-white shadow-2xs shrink-0"
+                        />
+                      ) : (
+                        <div
+                          className="w-12 h-12 rounded-xl flex items-center justify-center text-white font-bold text-base shadow-xs shrink-0"
+                          style={{ background: brandGradient }}
+                        >
+                          {storeName.charAt(0) || 'B'}
+                        </div>
+                      )}
+
+                      <div className="flex-1 min-w-0 space-y-1">
+                        <label className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white border border-slate-200 hover:border-slate-300 text-xs font-semibold text-slate-800 shadow-2xs cursor-pointer transition">
+                          <Upload className="w-3.5 h-3.5 text-slate-600" />
+                          <span>{logoCompressing ? 'Compressing...' : logoUrl ? 'Change Logo' : 'Upload Logo'}</span>
+                          <input
+                            type="file"
+                            accept="image/*"
+                            onChange={handleLogoUpload}
+                            disabled={logoCompressing}
+                            className="hidden"
+                          />
+                        </label>
+                        {logoCompressNotice && (
+                          <p className="text-[10px] font-medium text-slate-600 truncate">
+                            {logoCompressNotice}
+                          </p>
+                        )}
+                      </div>
+                    </div>
                   </div>
 
                   {/* Brand Presets */}

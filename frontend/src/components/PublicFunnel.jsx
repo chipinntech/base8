@@ -295,12 +295,20 @@ export default function PublicFunnel({ slug, refCode }) {
       <header className="sticky top-0 z-30 border-b border-[#EAE1E4] bg-white/95 backdrop-blur-md">
         <div className="mx-auto flex h-14 max-w-6xl items-center justify-between gap-2 px-3.5 sm:h-16 sm:px-6">
           <div className="flex items-center gap-2 min-w-0">
-            <div
-              className="w-8 h-8 rounded-xl text-white flex items-center justify-center font-bold text-xs shrink-0 shadow-xs"
-              style={{ backgroundColor: brandPrimary }}
-            >
-              {storeName.charAt(0).toUpperCase()}
-            </div>
+            {funnel.logoUrl ? (
+              <img
+                src={funnel.logoUrl}
+                alt={storeName}
+                className="w-8 h-8 rounded-xl object-cover border border-[#EAE1E4] shrink-0 shadow-xs bg-white"
+              />
+            ) : (
+              <div
+                className="w-8 h-8 rounded-xl text-white flex items-center justify-center font-bold text-xs shrink-0 shadow-xs"
+                style={{ backgroundColor: brandPrimary }}
+              >
+                {storeName.charAt(0).toUpperCase()}
+              </div>
+            )}
             <div className="min-w-0">
               <span className="font-bold text-sm text-[#1D1417] tracking-tight truncate block leading-tight">
                 {storeName}
@@ -1537,12 +1545,20 @@ function ExpressOfferFunnel({
       <header className="bg-white border-b border-[#EAE1E4] px-4 py-3">
         <div className="max-w-lg mx-auto flex items-center justify-between gap-2">
           <div className="flex items-center gap-2.5 min-w-0">
-            <div
-              className="w-8 h-8 rounded-xl text-white flex items-center justify-center font-bold text-xs shrink-0"
-              style={{ backgroundColor: brandPrimary }}
-            >
-              {storeName.charAt(0).toUpperCase()}
-            </div>
+            {funnel.logoUrl ? (
+              <img
+                src={funnel.logoUrl}
+                alt={storeName}
+                className="w-8 h-8 rounded-xl object-cover border border-[#EAE1E4] shrink-0 bg-white"
+              />
+            ) : (
+              <div
+                className="w-8 h-8 rounded-xl text-white flex items-center justify-center font-bold text-xs shrink-0"
+                style={{ backgroundColor: brandPrimary }}
+              >
+                {storeName.charAt(0).toUpperCase()}
+              </div>
+            )}
             <div className="min-w-0">
               <div className="font-bold text-sm text-[#1D1417] truncate leading-tight">{storeName}</div>
               <div className="text-[10px] text-[#7A6B70] uppercase tracking-wider truncate">{tagline}</div>
