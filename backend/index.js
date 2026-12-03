@@ -1537,6 +1537,7 @@ app.post('/api/funnels/:slug/order', (req, res) => {
     paymentMethod,
     items,
     ref,
+    orderMode,
   } = req.body || {};
 
   // Compute total order amount from items list if provided
@@ -1597,9 +1598,24 @@ app.post('/api/funnels/:slug/order', (req, res) => {
   db.customers[idx].funnel.ordersList.unshift(newOrder);
   writeDb(db);
 
+  // Instant Seller SMS Alert via SailUp (non-blocking) so seller contacts buyer within 5 mins
+  const sellerPhone = String(db.customers[idx].whatsappNumber || db.customers[idx].phone || '').replace(/\D/g, '');
+  const buyerPhoneClean = String(customerPhone || '').trim();
+  if (sellerPhone && buyerPhoneClean) {
+    const itemSummary = Array.isArray(items) && items.length > 0
+      ? items.map((i) => `${i.product_name || i.productName || 'Item'}${i.size ? ` (${i.size})` : ''} x${i.quantity || 1}`).join(', ')
+      : String(productName || db.customers[idx].funnel?.headline || 'Store Item').trim();
+    const smsText = orderMode === 'express_offer'
+      ? `NEW EXPRESS ORDER (${orderCode}): Buyer ${buyerPhoneClean} wants ${itemSummary} (GHS ${amount}). Message or call them on WhatsApp within 5 mins!`
+      : `NEW BASE8 ORDER (${orderCode}): ${newOrder.customerName} (${buyerPhoneClean}) ordered ${itemSummary} - GHS ${amount}.`;
+    sendGhanaSms(sellerPhone, smsText).catch((err) => {
+      console.error('[Seller Order SMS Error]:', err?.message || err);
+    });
+  }
+
   // Dispatch background server-side conversion to Meta CAPI (non-blocking)
   sendMetaConversionEvent(db.customers[idx], {
-    eventName: 'Purchase',
+    eventName: orderMode === 'express_offer' ? 'Lead' : 'Purchase',
     eventId: newOrder.id,
     valueGhs: amount,
     customerPhone,

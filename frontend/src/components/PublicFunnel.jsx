@@ -4,6 +4,7 @@ import {
   ArrowRight,
   Check,
   CheckCircle2,
+  Clock,
   Copy,
   ExternalLink,
   MapPin,
@@ -11,6 +12,7 @@ import {
   MessageCircle,
   Minus,
   PackageSearch,
+  Phone,
   Plus,
   Ruler,
   Search,
@@ -266,6 +268,26 @@ export default function PublicFunnel({ slug, refCode }) {
   const storeName = funnel.storeName || data.name || 'ELITE BOUTIQUE';
   const tagline = funnel.tagline || 'FINE WEAR · MODERN FIT';
   const brandPrimary = funnel.primaryColor || '#5B0B21';
+  const brandSecondary = funnel.secondaryColor || '#8B1E3F';
+
+  if (funnel.template === 'express') {
+    return (
+      <ExpressOfferFunnel
+        funnel={funnel}
+        storeName={storeName}
+        tagline={tagline}
+        brandPrimary={brandPrimary}
+        brandSecondary={brandSecondary}
+        whatsappNumber={whatsappNumber}
+        products={products}
+        slug={slug}
+        refCode={refCode}
+        onOpenTrack={() => setTrackOpen(true)}
+        trackOpen={trackOpen}
+        setTrackOpen={setTrackOpen}
+      />
+    );
+  }
 
   return (
     <div className="flex min-h-screen flex-col bg-[#F8F6F4] text-[#1D1417] font-sans selection:bg-[#5B0B21] selection:text-white">
@@ -1337,6 +1359,445 @@ function TrackOrderModal({ open, onClose, slug }) {
           </div>
         )}
       </div>
+    </div>
+  );
+}
+
+function getExpressCountdown(funnel) {
+  const now = new Date();
+  let target = null;
+
+  if (funnel?.expressCountdownMode === 'custom' && funnel?.expressOfferEndsAt) {
+    const parsed = new Date(funnel.expressOfferEndsAt);
+    if (!Number.isNaN(parsed.getTime())) {
+      target = parsed;
+    }
+  }
+
+  if (!target) {
+    target = new Date(now);
+    if (now.getHours() < 16) {
+      target.setHours(16, 0, 0, 0);
+    } else if (now.getHours() < 22) {
+      target.setHours(22, 0, 0, 0);
+    } else {
+      target.setDate(target.getDate() + 1);
+      target.setHours(16, 0, 0, 0);
+    }
+  }
+
+  const diff = Math.max(0, Math.floor((target.getTime() - now.getTime()) / 1000));
+  if (diff === 0 && funnel?.expressCountdownMode === 'custom') {
+    return 'Offer Ended';
+  }
+  const days = Math.floor(diff / 86400);
+  const hrs = String(Math.floor((diff % 86400) / 3600)).padStart(2, '0');
+  const mins = String(Math.floor((diff % 3600) / 60)).padStart(2, '0');
+  const secs = String(diff % 60).padStart(2, '0');
+  return days > 0 ? `${days}d ${hrs}:${mins}:${secs}` : `${hrs}:${mins}:${secs}`;
+}
+
+function ExpressOfferFunnel({
+  funnel,
+  storeName,
+  tagline,
+  brandPrimary,
+  brandSecondary,
+  whatsappNumber,
+  products,
+  slug,
+  refCode,
+  trackOpen,
+  setTrackOpen,
+}) {
+  const [countdown, setCountdown] = useState(() => getExpressCountdown(funnel));
+  const [selectedProductIdx, setSelectedProductIdx] = useState(0);
+  const activeProduct = products[selectedProductIdx] || products[0] || null;
+
+  const [selectedSize, setSelectedSize] = useState(() => activeProduct?.sizes?.[0] || 'L');
+  const [selectedColor, setSelectedColor] = useState(() => activeProduct?.colors?.[0]?.name || 'Default');
+  const [buyerPhone, setBuyerPhone] = useState('');
+  const [buyerName, setBuyerName] = useState('');
+  const [buyerLocation, setBuyerLocation] = useState('');
+  const [showOptional, setShowOptional] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState('');
+  const [confirmedOrder, setConfirmedOrder] = useState(null);
+
+  useEffect(() => {
+    setCountdown(getExpressCountdown(funnel));
+    const timer = setInterval(() => {
+      setCountdown(getExpressCountdown(funnel));
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [funnel?.expressCountdownMode, funnel?.expressOfferEndsAt]);
+
+  useEffect(() => {
+    if (activeProduct) {
+      setSelectedSize(activeProduct.sizes?.[0] || 'L');
+      setSelectedColor(activeProduct.colors?.[0]?.name || 'Default');
+    }
+  }, [selectedProductIdx]);
+
+  const displayPrice = activeProduct ? Number(activeProduct.price) : Number(funnel.priceGhs || 250);
+  const displayName = activeProduct ? activeProduct.name : (funnel.headline || storeName);
+  const displayImage = activeProduct?.image_url || 'https://images.unsplash.com/photo-1509631179647-0177331693ae?auto=format&fit=crop&w=800&q=80';
+  const brandGradient = `linear-gradient(135deg, ${brandPrimary} 0%, ${brandSecondary} 100%)`;
+
+  const handleExpressSubmit = async (e) => {
+    e.preventDefault();
+    const digits = buyerPhone.replace(/\D/g, '');
+    if (digits.length < 9) {
+      setSubmitError('Please enter a valid Ghana phone number (e.g. 024 123 4567).');
+      return;
+    }
+
+    setSubmitting(true);
+    setSubmitError('');
+    try {
+      const res = await apiFetch(`/api/funnels/${encodeURIComponent(slug)}/order`, {
+        method: 'POST',
+        body: JSON.stringify({
+          productName: displayName,
+          priceGhs: displayPrice,
+          customerPhone: buyerPhone.trim(),
+          customerName: buyerName.trim() || 'Express Buyer',
+          location: buyerLocation.trim() || 'To be confirmed on WhatsApp',
+          paymentMethod: 'Pay on Delivery / MoMo',
+          orderMode: 'express_offer',
+          items: activeProduct
+            ? [
+                {
+                  product_id: activeProduct.id,
+                  product_name: activeProduct.name,
+                  color: selectedColor,
+                  size: selectedSize,
+                  fit: 'Standard',
+                  quantity: 1,
+                  unit_price: displayPrice,
+                  line_total: displayPrice,
+                },
+              ]
+            : undefined,
+          ref: refCode || '',
+        }),
+      });
+
+      if (window.fbq) {
+        window.fbq('track', 'Lead', {
+          content_name: displayName,
+          value: displayPrice,
+          currency: 'GHS',
+        });
+      }
+
+      setConfirmedOrder(res.order);
+    } catch (err) {
+      setSubmitError(err.message || 'Could not submit your order. Please try again.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const buildWhatsappFollowupUrl = () => {
+    const phoneDigits = (whatsappNumber || '233240000001').replace(/\D/g, '');
+    const msg = [
+      `Hi ${storeName}! I just reserved an Express Order on Base 8:`,
+      `Order Code: *${confirmedOrder?.orderCode || ''}*`,
+      `Item: *${displayName}*${selectedSize ? ` (Size ${selectedSize})` : ''}${selectedColor && selectedColor !== 'Default' ? ` - ${selectedColor}` : ''}`,
+      `Price: *${formatGhs(displayPrice)}* (Pay on Delivery)`,
+      `My Number: ${buyerPhone}`,
+      buyerLocation ? `Location: ${buyerLocation}` : '',
+      `Please confirm delivery!`,
+    ]
+      .filter(Boolean)
+      .join('\n');
+    return `https://wa.me/${phoneDigits}?text=${encodeURIComponent(msg)}`;
+  };
+
+  return (
+    <div className="min-h-screen bg-[#F8F6F4] text-[#1D1417] font-sans flex flex-col">
+      {/* Top Batch Countdown Bar */}
+      <div
+        className="w-full text-white px-3 py-2 text-center shadow-xs sticky top-0 z-30"
+        style={{ background: brandGradient }}
+      >
+        <div className="max-w-lg mx-auto flex items-center justify-between gap-2 text-[11px] font-bold">
+          <span className="inline-flex items-center gap-1.5 truncate">
+            <Clock className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+            <span className="truncate">{funnel.expressOfferLabel || "Today's Dispatch Batch"}</span>
+          </span>
+          <span className="font-mono bg-black/25 px-2.5 py-0.5 rounded-full text-amber-200 tracking-wider shrink-0">
+            Ends in {countdown}
+          </span>
+        </div>
+      </div>
+
+      {/* Store Header */}
+      <header className="bg-white border-b border-[#EAE1E4] px-4 py-3">
+        <div className="max-w-lg mx-auto flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div
+              className="w-8 h-8 rounded-xl text-white flex items-center justify-center font-bold text-xs shrink-0"
+              style={{ backgroundColor: brandPrimary }}
+            >
+              {storeName.charAt(0).toUpperCase()}
+            </div>
+            <div className="min-w-0">
+              <div className="font-bold text-sm text-[#1D1417] truncate leading-tight">{storeName}</div>
+              <div className="text-[10px] text-[#7A6B70] uppercase tracking-wider truncate">{tagline}</div>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setTrackOpen(true)}
+            className="inline-flex items-center gap-1 rounded-full border border-[#E4D9DD] bg-[#FAF8F6] px-3 py-1.5 text-[11px] font-semibold text-[#5B0B21]"
+          >
+            <PackageSearch className="w-3.5 h-3.5" />
+            <span>Track</span>
+          </button>
+        </div>
+      </header>
+
+      {/* Main Express Conversion Card */}
+      <main className="flex-1 w-full max-w-lg mx-auto px-3.5 py-4 space-y-4">
+        {/* Product Switcher if multiple products exist */}
+        {products.length > 1 && (
+          <div className="flex gap-2 overflow-x-auto pb-1 scrollbar-thin">
+            {products.map((p, idx) => (
+              <button
+                key={p.id || idx}
+                type="button"
+                onClick={() => {
+                  setSelectedProductIdx(idx);
+                  setConfirmedOrder(null);
+                }}
+                className={`flex items-center gap-2 px-3 py-1.5 rounded-xl border text-left shrink-0 transition-all cursor-pointer ${
+                  idx === selectedProductIdx
+                    ? 'bg-white border-slate-900 shadow-xs ring-1 ring-slate-900'
+                    : 'bg-white/70 border-[#EAE1E4] text-slate-600'
+                }`}
+              >
+                <img
+                  src={p.image_url}
+                  alt={p.name}
+                  className="w-7 h-7 rounded-lg object-cover shrink-0 bg-slate-100"
+                />
+                <div className="min-w-0">
+                  <div className="text-[11px] font-bold text-slate-900 truncate max-w-[110px]">{p.name}</div>
+                  <div className="text-[10px] font-mono font-bold text-emerald-700">{formatGhs(p.price)}</div>
+                </div>
+              </button>
+            ))}
+          </div>
+        )}
+
+        {/* Spotlight Card */}
+        <div className="bg-white rounded-3xl border border-[#EAE1E4] shadow-sm overflow-hidden">
+          <div className="relative aspect-[4/3] w-full bg-[#F5F2EF] overflow-hidden">
+            <img src={displayImage} alt={displayName} className="w-full h-full object-cover" />
+            <div className="absolute top-3 left-3 inline-flex items-center gap-1 rounded-full bg-emerald-600 px-3 py-1 text-[11px] font-bold text-white shadow-sm">
+              <ShieldCheck className="w-3.5 h-3.5" />
+              Pay on Delivery Available
+            </div>
+            {activeProduct?.badge && (
+              <div className="absolute top-3 right-3 rounded-full bg-black/70 backdrop-blur-xs px-2.5 py-1 text-[10px] font-bold text-white uppercase tracking-wide">
+                {activeProduct.badge}
+              </div>
+            )}
+          </div>
+
+          <div className="p-4 sm:p-5 space-y-4">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h1 className="text-lg sm:text-xl font-extrabold text-[#1D1417] leading-snug">
+                  {displayName}
+                </h1>
+                <p className="text-xs text-[#7A6B70] mt-1">
+                  {activeProduct?.description || funnel.subheadline || 'Fast nationwide delivery. Inspect & pay on delivery.'}
+                </p>
+              </div>
+              <div className="text-right shrink-0">
+                <div className="text-xl font-extrabold font-mono text-[#1D1417]">
+                  {formatGhs(displayPrice)}
+                </div>
+                <div className="text-[10px] font-semibold text-emerald-700">In Stock</div>
+              </div>
+            </div>
+
+            {/* 1-Tap Size & Color Pickers */}
+            {activeProduct?.sizes?.length > 0 && (
+              <div>
+                <div className="text-[11px] font-bold text-slate-700 mb-1.5">Select Size</div>
+                <div className="flex flex-wrap gap-1.5">
+                  {activeProduct.sizes.map((sz) => (
+                    <button
+                      key={sz}
+                      type="button"
+                      onClick={() => setSelectedSize(sz)}
+                      className={`px-3 py-1.5 rounded-xl text-xs font-bold border transition-all cursor-pointer ${
+                        selectedSize === sz
+                          ? 'bg-[#1D1417] text-white border-[#1D1417]'
+                          : 'bg-[#FAF8F6] text-slate-700 border-[#E4D9DD] hover:border-slate-400'
+                      }`}
+                    >
+                      {sz}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {activeProduct?.colors?.length > 0 && (
+              <div>
+                <div className="text-[11px] font-bold text-slate-700 mb-1.5">
+                  Color: <span className="font-semibold text-slate-500">{selectedColor}</span>
+                </div>
+                <div className="flex flex-wrap gap-2">
+                  {activeProduct.colors.map((c) => (
+                    <button
+                      key={c.name}
+                      type="button"
+                      onClick={() => setSelectedColor(c.name)}
+                      className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold border cursor-pointer ${
+                        selectedColor === c.name
+                          ? 'border-[#1D1417] bg-slate-100 text-[#1D1417]'
+                          : 'border-[#E4D9DD] bg-white text-slate-600'
+                      }`}
+                    >
+                      <span
+                        className="w-3 h-3 rounded-full border border-black/15"
+                        style={{ backgroundColor: c.hex || '#18181B' }}
+                      />
+                      {c.name}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {/* Confirmation Screen OR 1-Field Phone Capture Form */}
+            {confirmedOrder ? (
+              <div className="rounded-2xl bg-emerald-50 border border-emerald-200 p-4 space-y-3 text-center">
+                <div className="w-10 h-10 rounded-full bg-emerald-600 text-white flex items-center justify-center mx-auto">
+                  <CheckCircle2 className="w-5 h-5" />
+                </div>
+                <div>
+                  <div className="text-sm font-extrabold text-emerald-950">
+                    Order Reserved! ({confirmedOrder.orderCode})
+                  </div>
+                  <p className="text-xs text-emerald-800 mt-1 leading-relaxed">
+                    {storeName} has received your number (<span className="font-bold">{buyerPhone}</span>) and will message or call you shortly to confirm delivery.
+                  </p>
+                </div>
+
+                <a
+                  href={buildWhatsappFollowupUrl()}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="w-full inline-flex items-center justify-center gap-2 py-3 px-4 rounded-xl bg-[#25D366] hover:bg-[#1ebe5d] text-white font-extrabold text-xs shadow-sm transition-colors"
+                >
+                  <MessageCircle className="w-4 h-4" />
+                  Message Seller on WhatsApp Now
+                </a>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setConfirmedOrder(null);
+                    setBuyerPhone('');
+                  }}
+                  className="text-[11px] font-semibold text-emerald-700 hover:underline cursor-pointer"
+                >
+                  Reserve another item
+                </button>
+              </div>
+            ) : (
+              <form onSubmit={handleExpressSubmit} className="rounded-2xl bg-[#FAF8F6] border border-[#E4D9DD] p-3.5 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <label htmlFor="express-phone-input" className="text-xs font-extrabold text-[#1D1417] flex items-center gap-1.5">
+                    <Phone className="w-3.5 h-3.5 text-emerald-600" />
+                    Enter WhatsApp / Phone Number to Order
+                  </label>
+                  <span className="text-[10px] font-bold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-full border border-emerald-200">
+                    10-Sec Order
+                  </span>
+                </div>
+
+                <input
+                  id="express-phone-input"
+                  type="tel"
+                  required
+                  value={buyerPhone}
+                  onChange={(e) => setBuyerPhone(e.target.value)}
+                  placeholder="e.g. 024 123 4567"
+                  className="w-full px-3.5 py-3 rounded-xl bg-white border border-slate-300 text-sm font-semibold text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-[#1D1417] focus:ring-2 focus:ring-[#1D1417]/10"
+                />
+
+                {!showOptional ? (
+                  <button
+                    type="button"
+                    onClick={() => setShowOptional(true)}
+                    className="text-[11px] font-semibold text-[#5B0B21] hover:underline cursor-pointer"
+                  >
+                    + Add name or delivery area (optional)
+                  </button>
+                ) : (
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <input
+                      type="text"
+                      value={buyerName}
+                      onChange={(e) => setBuyerName(e.target.value)}
+                      placeholder="Your name (optional)"
+                      className="w-full px-3 py-2 rounded-xl bg-white border border-slate-200 text-xs text-slate-900 focus:outline-none focus:border-[#1D1417]"
+                    />
+                    <input
+                      type="text"
+                      value={buyerLocation}
+                      onChange={(e) => setBuyerLocation(e.target.value)}
+                      placeholder="Area / Hostel (optional)"
+                      className="w-full px-3 py-2 rounded-xl bg-white border border-slate-200 text-xs text-slate-900 focus:outline-none focus:border-[#1D1417]"
+                    />
+                  </div>
+                )}
+
+                {submitError && (
+                  <div className="p-2.5 rounded-xl bg-red-50 border border-red-200 text-xs text-red-700 font-medium">
+                    {submitError}
+                  </div>
+                )}
+
+                <button
+                  type="submit"
+                  disabled={submitting}
+                  className="w-full py-3.5 px-4 rounded-xl text-white font-extrabold text-sm shadow-md flex items-center justify-center gap-2 transition-opacity hover:opacity-95 disabled:opacity-60 cursor-pointer"
+                  style={{ background: brandGradient }}
+                >
+                  <Zap className="w-4 h-4 text-amber-300" />
+                  <span>{submitting ? 'Sending Order...' : 'Claim Offer & Order Now'}</span>
+                  <ArrowRight className="w-4 h-4" />
+                </button>
+
+                <p className="text-[10px] text-center text-[#7A6B70]">
+                  No upfront payment required. Seller contacts you on WhatsApp / phone to confirm delivery.
+                </p>
+              </form>
+            )}
+          </div>
+        </div>
+
+        {/* Location & Trust Footer */}
+        <div className="text-center text-[11px] text-[#7A6B70] pb-6 space-y-1">
+          <div className="inline-flex items-center gap-1 font-semibold">
+            <MapPin className="w-3 h-3 text-[#5B0B21]" />
+            {funnel.locationBanner || 'Accra · Kumasi · Nationwide Delivery'}
+          </div>
+          <div className="text-[10px]">Powered by Base 8</div>
+        </div>
+      </main>
+
+      <TrackOrderModal open={trackOpen} onClose={() => setTrackOpen(false)} slug={slug} />
     </div>
   );
 }

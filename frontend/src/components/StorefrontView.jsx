@@ -106,7 +106,11 @@ export default function StorefrontView({ customer, onCustomerUpdated }) {
   const [activeTab, setActiveTab] = useState('webpage'); // 'webpage' | 'products' | 'orders'
   const [settingsSubTab, setSettingsSubTab] = useState('brand'); // 'brand' | 'hero' | 'delivery'
 
-  // Webpage Brand & Identity Settings (Boutique Template)
+  // Webpage Brand & Identity Settings (Boutique & Express Templates)
+  const [template, setTemplate] = useState('boutique'); // 'boutique' | 'express'
+  const [expressOfferLabel, setExpressOfferLabel] = useState("Today's Dispatch Batch");
+  const [expressCountdownMode, setExpressCountdownMode] = useState('daily'); // 'daily' | 'custom'
+  const [expressOfferEndsAt, setExpressOfferEndsAt] = useState('');
   const [primaryColor, setPrimaryColor] = useState('#5B0B21');
   const [secondaryColor, setSecondaryColor] = useState('#8B1E3F');
   const [storeName, setStoreName] = useState('');
@@ -168,6 +172,10 @@ export default function StorefrontView({ customer, onCustomerUpdated }) {
   useEffect(() => {
     if (!customer) return;
     const f = customer.funnel || {};
+    setTemplate(f.template === 'express' ? 'express' : 'boutique');
+    setExpressOfferLabel(f.expressOfferLabel || "Today's Dispatch Batch");
+    setExpressCountdownMode(f.expressCountdownMode === 'custom' ? 'custom' : 'daily');
+    setExpressOfferEndsAt(f.expressOfferEndsAt || '');
     setPrimaryColor(f.primaryColor || '#5B0B21');
     setSecondaryColor(f.secondaryColor || '#8B1E3F');
     setStoreName(f.storeName || customer.name || 'Kente & Co. Boutique');
@@ -214,7 +222,10 @@ export default function StorefrontView({ customer, onCustomerUpdated }) {
           whatsappNumber,
           funnel: {
             ...customer.funnel,
-            template: 'boutique',
+            template,
+            expressOfferLabel,
+            expressCountdownMode,
+            expressOfferEndsAt,
             primaryColor,
             secondaryColor,
             storeName,
@@ -244,7 +255,10 @@ export default function StorefrontView({ customer, onCustomerUpdated }) {
     try {
       const mergedFunnel = {
         ...customer.funnel,
-        template: 'boutique',
+        template,
+        expressOfferLabel,
+        expressCountdownMode,
+        expressOfferEndsAt,
         primaryColor,
         secondaryColor,
         storeName,
@@ -763,6 +777,95 @@ export default function StorefrontView({ customer, onCustomerUpdated }) {
                     </div>
                   )}
 
+                  {template === 'express' ? (
+                    <div className="p-3 space-y-3">
+                      {/* Express Batch Countdown Bar */}
+                      <div
+                        className="rounded-xl px-3 py-2 text-white flex items-center justify-between shadow-sm"
+                        style={{ background: brandGradient }}
+                      >
+                        <div className="min-w-0">
+                          <span className="text-[8px] font-bold uppercase tracking-wider text-white/80 block">
+                            {expressOfferLabel || "Today's Dispatch Batch"}
+                          </span>
+                          <span className="text-[10px] font-extrabold text-white">
+                            Pay on Delivery · Fast Drop
+                          </span>
+                        </div>
+                        <div className="bg-black/30 px-2 py-1 rounded-lg font-mono text-[10px] font-bold text-amber-300 shrink-0">
+                          03:42:18
+                        </div>
+                      </div>
+
+                      {/* Express Featured Product Card */}
+                      {(() => {
+                        const featured = products[0] || {
+                          name: headline || 'Signature Streetwear Drop',
+                          priceGhs: 250,
+                          imageUrl: SAMPLE_IMAGES[0].url,
+                          sizes: ['M', 'L', 'XL'],
+                        };
+                        return (
+                          <div className="bg-white rounded-2xl border border-stone-200 overflow-hidden shadow-sm">
+                            <div className="aspect-[4/3] bg-stone-100 relative overflow-hidden">
+                              <img
+                                src={featured.imageUrl || SAMPLE_IMAGES[0].url}
+                                alt={featured.name}
+                                className="w-full h-full object-cover"
+                              />
+                              <span className="absolute top-2 left-2 bg-emerald-600 text-white text-[8px] font-extrabold px-2 py-0.5 rounded-full uppercase">
+                                Pay on Delivery
+                              </span>
+                            </div>
+                            <div className="p-3 space-y-2.5">
+                              <div className="flex items-start justify-between gap-2">
+                                <h4 className="text-xs font-extrabold text-stone-900 leading-tight">
+                                  {featured.name}
+                                </h4>
+                                <span className="text-sm font-black text-stone-900 shrink-0">
+                                  {formatGhs(featured.priceGhs)}
+                                </span>
+                              </div>
+
+                              <div className="flex flex-wrap gap-1">
+                                {(featured.sizes || ['M', 'L', 'XL']).slice(0, 5).map((sz, i) => (
+                                  <span
+                                    key={sz}
+                                    className={`px-2 py-0.5 rounded-md text-[9px] font-bold border ${
+                                      i === 0
+                                        ? 'bg-stone-900 text-white border-stone-900'
+                                        : 'bg-stone-50 text-stone-600 border-stone-200'
+                                    }`}
+                                  >
+                                    {sz}
+                                  </span>
+                                ))}
+                              </div>
+
+                              <div className="space-y-1.5 pt-1 border-t border-stone-100">
+                                <label className="block text-[9px] font-bold text-stone-700">
+                                  Enter Your Phone Number to Order
+                                </label>
+                                <div className="w-full px-2.5 py-2 rounded-xl border border-stone-300 bg-stone-50 text-[10px] text-stone-400 font-mono">
+                                  024 123 4567
+                                </div>
+                                <div
+                                  className="w-full py-2 rounded-xl text-center text-[10px] font-extrabold text-white shadow-sm"
+                                  style={{ background: brandGradient }}
+                                >
+                                  Claim Offer &amp; Order Now →
+                                </div>
+                                <p className="text-[8px] text-center text-stone-400">
+                                  We&apos;ll message you on WhatsApp in ~5 mins to confirm delivery.
+                                </p>
+                              </div>
+                            </div>
+                          </div>
+                        );
+                      })()}
+                    </div>
+                  ) : (
+                    <>
                   {/* Compact Luxury Boutique Hero Card */}
                   <div className="p-3">
                     <div
@@ -943,6 +1046,8 @@ export default function StorefrontView({ customer, onCustomerUpdated }) {
                       </div>
                     )))}
                   </div>
+                    </>
+                  )}
 
                   {/* Simulator Interactive Product Customizer Modal Overlay (oben ProductModal style) */}
                   {simSelectedProduct && (
@@ -1263,11 +1368,161 @@ export default function StorefrontView({ customer, onCustomerUpdated }) {
               {/* SUB-TAB 1: BRAND & COLORS */}
               {settingsSubTab === 'brand' && (
                 <div className="space-y-4">
-                  <div className="p-3 rounded-xl bg-amber-50/60 border border-amber-200/80 flex items-start gap-2.5">
-                    <Sparkles className="w-4 h-4 text-amber-700 mt-0.5 shrink-0" />
-                    <div className="text-xs text-amber-900">
-                      <span className="font-bold">Unified Boutique Architecture</span>: Your store now runs on the executive boutique template matching Oben’s high-converting student atelier layout.
+                  {/* Storefront Template Selector */}
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between">
+                      <label className="block text-xs font-bold text-slate-800">
+                        Choose Storefront Template
+                      </label>
+                      <span className="text-[10px] font-semibold text-slate-500">
+                        {template === 'express' ? 'Express Phone Order Active' : 'Boutique Storefront Active'}
+                      </span>
                     </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      <button
+                        type="button"
+                        onClick={() => setTemplate('boutique')}
+                        className={`p-3 rounded-xl border text-left transition-all cursor-pointer ${
+                          template === 'boutique'
+                            ? 'border-slate-900 bg-slate-50 ring-1 ring-slate-900 shadow-xs'
+                            : 'border-slate-200 hover:border-slate-300 bg-white'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between mb-1">
+                          <span className="text-xs font-extrabold text-slate-900">
+                            Boutique Storefront
+                          </span>
+                          <span className={`text-[9px] font-bold px-2 py-0.5 rounded-full ${
+                            template === 'boutique' ? 'bg-slate-900 text-white' : 'bg-slate-100 text-slate-500'
+                          }`}>
+                            {template === 'boutique' ? 'Selected' : 'Multi-Item'}
+                          </span>
+                        </div>
+                        <p className="text-[11px] text-slate-500 leading-snug">
+                          Full catalog, shopping bag &amp; multi-step delivery checkout. Best for browsing 3+ items.
+                        </p>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => setTemplate('express')}
+                        className={`p-3 rounded-xl border text-left transition-all cursor-pointer ${
+                          template === 'express'
+                            ? 'border-emerald-700 bg-emerald-50/50 ring-1 ring-emerald-700 shadow-xs'
+                            : 'border-slate-200 hover:border-slate-300 bg-white'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between mb-1">
+                          <span className="text-xs font-extrabold text-slate-900 flex items-center gap-1">
+                            <Sparkles className="w-3.5 h-3.5 text-emerald-600" />
+                            Express Phone Order
+                          </span>
+                          <span className={`text-[9px] font-bold px-2 py-0.5 rounded-full ${
+                            template === 'express' ? 'bg-emerald-700 text-white' : 'bg-emerald-50 text-emerald-700'
+                          }`}>
+                            {template === 'express' ? 'Selected' : 'High-Convert'}
+                          </span>
+                        </div>
+                        <p className="text-[11px] text-slate-500 leading-snug">
+                          Batch countdown + 1-field phone capture. Buyer enters number &amp; seller gets instant SMS alert.
+                        </p>
+                      </button>
+                    </div>
+
+                    {template === 'express' && (
+                      <div className="p-3 rounded-xl bg-emerald-50/60 border border-emerald-200/80 space-y-3">
+                        <div>
+                          <label className="block text-[11px] font-bold text-emerald-950 mb-1">
+                            Top Batch / Offer Countdown Label
+                          </label>
+                          <input
+                            type="text"
+                            value={expressOfferLabel}
+                            onChange={(e) => setExpressOfferLabel(e.target.value)}
+                            placeholder="Today's Dispatch Batch"
+                            className="w-full px-3 py-1.5 rounded-lg border border-emerald-200 bg-white text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-600"
+                          />
+                        </div>
+
+                        <div>
+                          <label className="block text-[11px] font-bold text-emerald-950 mb-1.5">
+                            Countdown Mode
+                          </label>
+                          <div className="grid grid-cols-2 gap-2">
+                            <button
+                              type="button"
+                              onClick={() => setExpressCountdownMode('daily')}
+                              className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold border text-left transition cursor-pointer ${
+                                expressCountdownMode === 'daily'
+                                  ? 'bg-emerald-700 text-white border-emerald-700'
+                                  : 'bg-white text-slate-700 border-emerald-200 hover:border-emerald-300'
+                              }`}
+                            >
+                              Daily Cutoff (Auto)
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setExpressCountdownMode('custom');
+                                if (!expressOfferEndsAt) {
+                                  const d = new Date(Date.now() + 3 * 24 * 60 * 60 * 1000);
+                                  const local = new Date(d.getTime() - d.getTimezoneOffset() * 60000)
+                                    .toISOString()
+                                    .slice(0, 16);
+                                  setExpressOfferEndsAt(local);
+                                }
+                              }}
+                              className={`px-2.5 py-1.5 rounded-lg text-[11px] font-bold border text-left transition cursor-pointer ${
+                                expressCountdownMode === 'custom'
+                                  ? 'bg-emerald-700 text-white border-emerald-700'
+                                  : 'bg-white text-slate-700 border-emerald-200 hover:border-emerald-300'
+                              }`}
+                            >
+                              Custom Promo End Date
+                            </button>
+                          </div>
+                        </div>
+
+                        {expressCountdownMode === 'custom' && (
+                          <div className="space-y-2">
+                            <div className="flex flex-wrap gap-1.5">
+                              {[
+                                { label: '+24 Hours', hours: 24 },
+                                { label: '+3 Days', hours: 72 },
+                                { label: '+7 Days', hours: 168 },
+                              ].map((preset) => (
+                                <button
+                                  key={preset.label}
+                                  type="button"
+                                  onClick={() => {
+                                    const d = new Date(Date.now() + preset.hours * 60 * 60 * 1000);
+                                    const local = new Date(d.getTime() - d.getTimezoneOffset() * 60000)
+                                      .toISOString()
+                                      .slice(0, 16);
+                                    setExpressOfferEndsAt(local);
+                                  }}
+                                  className="px-2 py-1 rounded-md bg-white border border-emerald-200 text-[10px] font-bold text-emerald-800 hover:bg-emerald-100 cursor-pointer"
+                                >
+                                  {preset.label}
+                                </button>
+                              ))}
+                            </div>
+                            <input
+                              type="datetime-local"
+                              value={expressOfferEndsAt}
+                              onChange={(e) => setExpressOfferEndsAt(e.target.value)}
+                              className="w-full px-3 py-1.5 rounded-lg border border-emerald-200 bg-white text-xs text-slate-900 focus:outline-none focus:ring-2 focus:ring-emerald-600"
+                            />
+                          </div>
+                        )}
+
+                        <p className="text-[10px] text-emerald-800">
+                          {expressCountdownMode === 'custom'
+                            ? 'All buyers see the exact same promo deadline — it never resets on page refresh.'
+                            : 'Automatically counts down to your next daily dispatch batch (4 PM / 10 PM) with zero maintenance.'}
+                        </p>
+                      </div>
+                    )}
                   </div>
 
                   {/* Brand Presets */}
