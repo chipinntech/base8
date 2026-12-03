@@ -886,9 +886,6 @@ export default function StorefrontView({ customer, onCustomerUpdated }) {
                                 alt={featured.name}
                                 className="w-full h-full object-cover"
                               />
-                              <span className="absolute top-2 left-2 bg-emerald-600 text-white text-[8px] font-extrabold px-2 py-0.5 rounded-full uppercase">
-                                Pay on Delivery
-                              </span>
                             </div>
                             <div className="p-3 space-y-2.5">
                               <div className="flex items-start justify-between gap-2">

@@ -1613,10 +1613,6 @@ function ExpressOfferFunnel({
         <div className="bg-white rounded-3xl border border-[#EAE1E4] shadow-sm overflow-hidden">
           <div className="relative aspect-[4/3] w-full bg-[#F5F2EF] overflow-hidden">
             <img src={displayImage} alt={displayName} className="w-full h-full object-cover" />
-            <div className="absolute top-3 left-3 inline-flex items-center gap-1 rounded-full bg-emerald-600 px-3 py-1 text-[11px] font-bold text-white shadow-sm">
-              <ShieldCheck className="w-3.5 h-3.5" />
-              Pay on Delivery Available
-            </div>
             {activeProduct?.badge && (
               <div className="absolute top-3 right-3 rounded-full bg-black/70 backdrop-blur-xs px-2.5 py-1 text-[10px] font-bold text-white uppercase tracking-wide">
                 {activeProduct.badge}
