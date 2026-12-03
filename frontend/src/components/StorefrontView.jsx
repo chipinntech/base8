@@ -232,7 +232,9 @@ export default function StorefrontView({ customer, onCustomerUpdated }) {
 
     setProducts(Array.isArray(f.products) ? f.products : []);
     setOrders(Array.isArray(f.ordersList) ? f.ordersList : []);
-  }, [customer]);
+    // Only re-hydrate form inputs when switching stores (customer.id), so background auto-saves never overwrite active edits
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [customer?.id]);
 
   const brandGradient = `linear-gradient(135deg, ${primaryColor} 0%, ${secondaryColor} 100%)`;
   const publicSlug = customer?.funnel?.slug || customer?.id || 'demo';
