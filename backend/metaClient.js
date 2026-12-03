@@ -521,6 +521,31 @@ export async function updateMetaCampaignStatus(customer, metaCampaignId, updates
   }
 }
 
+/**
+ * Fetch lifetime spend (in USD and buffered GHS) for a Meta campaign before deleting it.
+ */
+export async function getMetaCampaignSpendGhs(customer, metaCampaignId) {
+  const token = getMetaTokenForCustomer(customer);
+  if (!token || !metaCampaignId) {
+    return { ok: false, spendUsd: 0, spendGhs: 0 };
+  }
+  try {
+    const [insRes, fx] = await Promise.all([
+      fetch(`${GRAPH_BASE}/${metaCampaignId}/insights?date_preset=maximum&fields=spend&access_token=${encodeURIComponent(token)}`),
+      getBufferedGhsPerUsd(),
+    ]);
+    const json = await insRes.json().catch(() => ({}));
+    if (!insRes.ok || json.error) {
+      return { ok: false, spendUsd: 0, spendGhs: 0 };
+    }
+    const spendUsd = Number(json?.data?.[0]?.spend || 0);
+    const spendGhs = Number((spendUsd * fx.ghsPerUsd).toFixed(2));
+    return { ok: true, spendUsd, spendGhs };
+  } catch {
+    return { ok: false, spendUsd: 0, spendGhs: 0 };
+  }
+}
+
 export async function deleteMetaCampaign(customer, metaCampaignId) {
   const token = getMetaTokenForCustomer(customer);
   if (!token || !metaCampaignId) {

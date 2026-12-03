@@ -1,7 +1,7 @@
 import express from 'express';
 import cors from 'cors';
 import { initDb, readDb, writeDb, saveDb } from './store.js';
-import { getMetaOverview, sendMetaConversionEvent, pushCampaignToMeta, updateMetaCampaignStatus, deleteMetaCampaign } from './metaClient.js';
+import { getMetaOverview, sendMetaConversionEvent, pushCampaignToMeta, updateMetaCampaignStatus, deleteMetaCampaign, getMetaCampaignSpendGhs } from './metaClient.js';
 import {
   hashPassword,
   verifyPassword,
@@ -1192,13 +1192,41 @@ app.delete('/api/customers/:id/campaigns/:campaignId', async (req, res) => {
   }
 
   const [removed] = campaigns.splice(cIdx, 1);
+
+  // Fetch real Meta spend BEFORE deleting so we refund only unspent budget to walletBalance
+  let spentGhs = Number(removed?.spendGhs || 0);
+  if (removed?.metaCampaignId) {
+    const spendInfo = await getMetaCampaignSpendGhs(db.customers[idx], removed.metaCampaignId);
+    if (spendInfo.ok) {
+      spentGhs = Math.max(spentGhs, spendInfo.spendGhs);
+    }
+  }
+
+  const allocatedBudget = Number(removed?.budget || 0);
+  const refundedGhs = Math.max(0, Number((allocatedBudget - spentGhs).toFixed(2)));
+  if (refundedGhs > 0) {
+    db.customers[idx].walletBalance = Number(
+      (Number(db.customers[idx].walletBalance || 0) + refundedGhs).toFixed(2)
+    );
+    if (!Array.isArray(db.customers[idx].walletTransactions)) {
+      db.customers[idx].walletTransactions = [];
+    }
+    db.customers[idx].walletTransactions.unshift({
+      id: `tx-${Date.now()}`,
+      type: 'credit',
+      amount: refundedGhs,
+      description: `Unspent budget refund from deleted campaign: ${removed.name || removed.id} (Budget GH₵ ${allocatedBudget.toFixed(2)} - Spent GH₵ ${spentGhs.toFixed(2)})`,
+      createdAt: new Date().toISOString(),
+    });
+  }
+
   let metaDelete = null;
   if (removed?.metaCampaignId) {
     metaDelete = await deleteMetaCampaign(db.customers[idx], removed.metaCampaignId);
   }
 
   await saveDb(db);
-  res.json({ ok: true, deletedId: removed.id, metaDelete, customer: sanitizeCustomer(db.customers[idx]) });
+  res.json({ ok: true, deletedId: removed.id, refundedGhs, spentGhs, metaDelete, customer: sanitizeCustomer(db.customers[idx]) });
 });
 
 app.post('/api/customers/:id/orders', (req, res) => {
