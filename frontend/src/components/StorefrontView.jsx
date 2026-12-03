@@ -1438,31 +1438,31 @@ export default function StorefrontView({ customer, onCustomerUpdated }) {
             <div className="p-5">
               {/* SUB-TAB 1: BRAND & COLORS */}
               {settingsSubTab === 'brand' && (
-                <div className="space-y-4">
+                <div className="space-y-3">
                   {/* Storefront Template Selector */}
                   <div className="space-y-2">
                     <div className="flex items-center justify-between">
                       <label className="block text-xs font-bold text-slate-800">
-                        Choose Storefront Template
+                        Storefront Template
                       </label>
                       <span className="text-[10px] font-semibold text-slate-500">
                         {template === 'express' ? 'Express Phone Order Active' : 'Boutique Storefront Active'}
                       </span>
                     </div>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                       <button
                         type="button"
                         onClick={() => {
                           setTemplate('boutique');
                           persistFunnelChanges({ template: 'boutique' });
                         }}
-                        className={`p-3.5 rounded-2xl border text-left transition-all cursor-pointer ${
+                        className={`p-2.5 rounded-xl border text-left transition-all cursor-pointer ${
                           template === 'boutique'
                             ? 'border-slate-900 bg-[#F5F5F7] ring-1 ring-slate-900 shadow-xs'
                             : 'border-slate-200 hover:border-slate-300 bg-white'
                         }`}
                       >
-                        <div className="flex items-center justify-between mb-1">
+                        <div className="flex items-center justify-between mb-0.5">
                           <span className="text-xs font-bold tracking-tight text-slate-900">
                             Boutique Storefront
                           </span>
@@ -1472,8 +1472,8 @@ export default function StorefrontView({ customer, onCustomerUpdated }) {
                             {template === 'boutique' ? 'Selected' : 'Multi-Item'}
                           </span>
                         </div>
-                        <p className="text-[11px] text-slate-500 leading-snug">
-                          Full catalog, shopping bag &amp; multi-step delivery checkout. Best for browsing 3+ items.
+                        <p className="text-[10px] text-slate-500 leading-snug">
+                          Full catalog, shopping bag &amp; checkout for 3+ items.
                         </p>
                       </button>
 
@@ -1483,15 +1483,15 @@ export default function StorefrontView({ customer, onCustomerUpdated }) {
                           setTemplate('express');
                           persistFunnelChanges({ template: 'express' });
                         }}
-                        className={`p-3.5 rounded-2xl border text-left transition-all cursor-pointer ${
+                        className={`p-2.5 rounded-xl border text-left transition-all cursor-pointer ${
                           template === 'express'
                             ? 'border-slate-900 bg-[#F5F5F7] ring-1 ring-slate-900 shadow-xs'
                             : 'border-slate-200 hover:border-slate-300 bg-white'
                         }`}
                       >
-                        <div className="flex items-center justify-between mb-1">
-                          <span className="text-xs font-bold tracking-tight text-slate-900 flex items-center gap-1.5">
-                            <Sparkles className="w-3.5 h-3.5 text-slate-700" />
+                        <div className="flex items-center justify-between mb-0.5">
+                          <span className="text-xs font-bold tracking-tight text-slate-900 flex items-center gap-1">
+                            <Sparkles className="w-3 h-3 text-slate-700" />
                             Express Phone Order
                           </span>
                           <span className={`text-[9px] font-bold px-2 py-0.5 rounded-full ${
@@ -1500,81 +1500,96 @@ export default function StorefrontView({ customer, onCustomerUpdated }) {
                             {template === 'express' ? 'Selected' : 'High-Convert'}
                           </span>
                         </div>
-                        <p className="text-[11px] text-slate-500 leading-snug">
-                          Batch countdown + 1-field phone capture. Buyer enters number &amp; seller gets instant SMS alert.
+                        <p className="text-[10px] text-slate-500 leading-snug">
+                          Countdown + 1-field phone capture &amp; instant seller SMS.
                         </p>
                       </button>
                     </div>
 
                     {template === 'express' && (
-                      <div className="p-4 rounded-2xl bg-[#F5F5F7] border border-slate-200/90 space-y-3.5">
-                        <div>
-                          <label className="block text-[11px] font-semibold text-slate-700 mb-1.5">
-                            Top Batch / Offer Countdown Label
-                          </label>
-                          <input
-                            type="text"
-                            value={expressOfferLabel}
-                            onChange={(e) => setExpressOfferLabel(e.target.value)}
-                            placeholder="Today's Dispatch Batch"
-                            className="w-full px-3.5 py-2 rounded-xl border border-slate-200 bg-white text-xs font-medium text-slate-900 focus:outline-none focus:ring-2 focus:ring-slate-900/15 focus:border-slate-900"
-                          />
-                        </div>
+                      <div className="p-3 rounded-xl bg-[#F5F5F7] border border-slate-200/90 space-y-2">
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 items-end">
+                          <div>
+                            <label className="block text-[10px] font-semibold text-slate-600 mb-1">
+                              Batch / Offer Label
+                            </label>
+                            <input
+                              type="text"
+                              value={expressOfferLabel}
+                              onChange={(e) => setExpressOfferLabel(e.target.value)}
+                              placeholder="Today's Dispatch Batch"
+                              className="w-full px-3 py-1.5 rounded-lg border border-slate-200 bg-white text-xs font-medium text-slate-900 focus:outline-none focus:ring-2 focus:ring-slate-900/15 focus:border-slate-900"
+                            />
+                          </div>
 
-                        <div>
-                          <label className="block text-[11px] font-semibold text-slate-700 mb-1.5">
-                            Countdown Mode
-                          </label>
-                          <div className="grid grid-cols-2 gap-2">
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setExpressCountdownMode('daily');
-                                persistFunnelChanges({ expressCountdownMode: 'daily' });
-                              }}
-                              className={`px-3 py-2 rounded-xl text-[11px] font-semibold border text-left transition cursor-pointer ${
-                                expressCountdownMode === 'daily'
-                                  ? 'bg-slate-900 text-white border-slate-900 shadow-xs'
-                                  : 'bg-white text-slate-700 border-slate-200 hover:border-slate-300'
-                              }`}
-                            >
-                              Daily Cutoff (Auto)
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => {
-                                let nextDate = expressOfferEndsAt;
-                                if (!nextDate) {
-                                  const d = new Date(Date.now() + 3 * 24 * 60 * 60 * 1000);
-                                  nextDate = new Date(d.getTime() - d.getTimezoneOffset() * 60000)
-                                    .toISOString()
-                                    .slice(0, 16);
-                                  setExpressOfferEndsAt(nextDate);
-                                }
-                                setExpressCountdownMode('custom');
-                                persistFunnelChanges({
-                                  expressCountdownMode: 'custom',
-                                  expressOfferEndsAt: nextDate,
-                                });
-                              }}
-                              className={`px-3 py-2 rounded-xl text-[11px] font-semibold border text-left transition cursor-pointer ${
-                                expressCountdownMode === 'custom'
-                                  ? 'bg-slate-900 text-white border-slate-900 shadow-xs'
-                                  : 'bg-white text-slate-700 border-slate-200 hover:border-slate-300'
-                              }`}
-                            >
-                              Custom Promo End Date
-                            </button>
+                          <div>
+                            <label className="block text-[10px] font-semibold text-slate-600 mb-1">
+                              Countdown Mode
+                            </label>
+                            <div className="grid grid-cols-2 gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setExpressCountdownMode('daily');
+                                  persistFunnelChanges({ expressCountdownMode: 'daily' });
+                                }}
+                                className={`px-2 py-1.5 rounded-lg text-[10px] font-semibold border text-center transition cursor-pointer ${
+                                  expressCountdownMode === 'daily'
+                                    ? 'bg-slate-900 text-white border-slate-900 shadow-2xs'
+                                    : 'bg-white text-slate-700 border-slate-200 hover:border-slate-300'
+                                }`}
+                              >
+                                Daily Cutoff
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  let nextDate = expressOfferEndsAt;
+                                  if (!nextDate) {
+                                    const d = new Date(Date.now() + 3 * 24 * 60 * 60 * 1000);
+                                    nextDate = new Date(d.getTime() - d.getTimezoneOffset() * 60000)
+                                      .toISOString()
+                                      .slice(0, 16);
+                                    setExpressOfferEndsAt(nextDate);
+                                  }
+                                  setExpressCountdownMode('custom');
+                                  persistFunnelChanges({
+                                    expressCountdownMode: 'custom',
+                                    expressOfferEndsAt: nextDate,
+                                  });
+                                }}
+                                className={`px-2 py-1.5 rounded-lg text-[10px] font-semibold border text-center transition cursor-pointer ${
+                                  expressCountdownMode === 'custom'
+                                    ? 'bg-slate-900 text-white border-slate-900 shadow-2xs'
+                                    : 'bg-white text-slate-700 border-slate-200 hover:border-slate-300'
+                                }`}
+                              >
+                                Custom Date
+                              </button>
+                            </div>
                           </div>
                         </div>
 
                         {expressCountdownMode === 'custom' && (
-                          <div className="space-y-2">
-                            <div className="flex flex-wrap gap-1.5">
+                          <div className="flex flex-col sm:flex-row sm:items-center gap-2 pt-0.5">
+                            <input
+                              type="datetime-local"
+                              value={expressOfferEndsAt}
+                              onChange={(e) => {
+                                const val = e.target.value;
+                                setExpressOfferEndsAt(val);
+                                persistFunnelChanges({
+                                  expressCountdownMode: 'custom',
+                                  expressOfferEndsAt: val,
+                                });
+                              }}
+                              className="flex-1 px-3 py-1.5 rounded-lg border border-slate-200 bg-white text-xs font-medium text-slate-900 focus:outline-none focus:ring-2 focus:ring-slate-900/15 focus:border-slate-900"
+                            />
+                            <div className="flex items-center gap-1 shrink-0">
                               {[
-                                { label: '+24 Hours', hours: 24 },
-                                { label: '+3 Days', hours: 72 },
-                                { label: '+7 Days', hours: 168 },
+                                { label: '+24h', hours: 24 },
+                                { label: '+3d', hours: 72 },
+                                { label: '+7d', hours: 168 },
                               ].map((preset) => (
                                 <button
                                   key={preset.label}
@@ -1590,93 +1605,64 @@ export default function StorefrontView({ customer, onCustomerUpdated }) {
                                       expressOfferEndsAt: local,
                                     });
                                   }}
-                                  className="px-2.5 py-1 rounded-lg bg-white border border-slate-200 text-[10px] font-semibold text-slate-700 hover:border-slate-400 hover:text-slate-900 transition cursor-pointer"
+                                  className="px-2.5 py-1.5 rounded-lg bg-white border border-slate-200 text-[10px] font-semibold text-slate-700 hover:border-slate-400 hover:text-slate-900 transition cursor-pointer"
                                 >
                                   {preset.label}
                                 </button>
                               ))}
                             </div>
-                            <input
-                              type="datetime-local"
-                              value={expressOfferEndsAt}
-                              onChange={(e) => {
-                                const val = e.target.value;
-                                setExpressOfferEndsAt(val);
-                                persistFunnelChanges({
-                                  expressCountdownMode: 'custom',
-                                  expressOfferEndsAt: val,
-                                });
-                              }}
-                              className="w-full px-3.5 py-2 rounded-xl border border-slate-200 bg-white text-xs font-medium text-slate-900 focus:outline-none focus:ring-2 focus:ring-slate-900/15 focus:border-slate-900"
-                            />
                           </div>
                         )}
-
-                        <p className="text-[10px] text-slate-500">
-                          {expressCountdownMode === 'custom'
-                            ? 'All buyers see the exact same promo deadline — it never resets on page refresh.'
-                            : 'Automatically counts down to your next daily dispatch batch (4 PM / 10 PM) with zero maintenance.'}
-                        </p>
                       </div>
                     )}
                   </div>
 
-                  {/* Store Logo Upload & Compression */}
-                  <div className="p-4 rounded-2xl bg-[#F5F5F7] border border-slate-200/90 space-y-2.5">
-                    <div className="flex items-center justify-between gap-2">
-                      <div>
-                        <label className="block text-xs font-bold text-slate-900">
-                          Store Logo
-                        </label>
-                        <p className="text-[11px] text-slate-500">
-                          Shown in your storefront header. Automatically compressed for fast mobile loading.
-                        </p>
-                      </div>
-                      {logoUrl && (
-                        <button
-                          type="button"
-                          onClick={handleRemoveLogo}
-                          className="text-[11px] font-semibold text-slate-500 hover:text-red-600 transition cursor-pointer shrink-0"
-                        >
-                          Remove
-                        </button>
-                      )}
-                    </div>
-
-                    <div className="flex items-center gap-3">
+                  {/* Store Logo Upload & Compression (Compact Row) */}
+                  <div className="p-2.5 rounded-xl bg-[#F5F5F7] border border-slate-200/90 flex items-center justify-between gap-3">
+                    <div className="flex items-center gap-2.5 min-w-0">
                       {logoUrl ? (
                         <img
                           src={logoUrl}
                           alt="Store logo preview"
-                          className="w-12 h-12 rounded-xl object-cover border border-slate-200 bg-white shadow-2xs shrink-0"
+                          className="w-9 h-9 rounded-lg object-cover border border-slate-200 bg-white shadow-2xs shrink-0"
                         />
                       ) : (
                         <div
-                          className="w-12 h-12 rounded-xl flex items-center justify-center text-white font-bold text-base shadow-xs shrink-0"
+                          className="w-9 h-9 rounded-lg flex items-center justify-center text-white font-bold text-sm shadow-xs shrink-0"
                           style={{ background: brandGradient }}
                         >
                           {storeName.charAt(0) || 'B'}
                         </div>
                       )}
-
-                      <div className="flex-1 min-w-0 space-y-1">
-                        <label className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white border border-slate-200 hover:border-slate-300 text-xs font-semibold text-slate-800 shadow-2xs cursor-pointer transition">
-                          <Upload className="w-3.5 h-3.5 text-slate-600" />
-                          <span>{logoCompressing ? 'Compressing...' : logoUrl ? 'Change Logo' : 'Upload Logo'}</span>
-                          <input
-                            type="file"
-                            accept="image/*"
-                            onChange={handleLogoUpload}
-                            disabled={logoCompressing}
-                            className="hidden"
-                          />
-                        </label>
-                        {logoCompressNotice && (
-                          <p className="text-[10px] font-medium text-slate-600 truncate">
-                            {logoCompressNotice}
-                          </p>
-                        )}
+                      <div className="min-w-0">
+                        <div className="text-xs font-bold text-slate-900 leading-tight">Store Logo</div>
+                        <div className="text-[10px] text-slate-500 truncate">
+                          {logoCompressNotice || 'Auto-compressed for fast mobile loading'}
+                        </div>
                       </div>
+                    </div>
+
+                    <div className="flex items-center gap-2 shrink-0">
+                      {logoUrl && (
+                        <button
+                          type="button"
+                          onClick={handleRemoveLogo}
+                          className="text-[10px] font-semibold text-slate-500 hover:text-red-600 transition cursor-pointer"
+                        >
+                          Remove
+                        </button>
+                      )}
+                      <label className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white border border-slate-200 hover:border-slate-300 text-[11px] font-semibold text-slate-800 shadow-2xs cursor-pointer transition">
+                        <Upload className="w-3 h-3 text-slate-600" />
+                        <span>{logoCompressing ? 'Compressing...' : logoUrl ? 'Change' : 'Upload Logo'}</span>
+                        <input
+                          type="file"
+                          accept="image/*"
+                          onChange={handleLogoUpload}
+                          disabled={logoCompressing}
+                          className="hidden"
+                        />
+                      </label>
                     </div>
                   </div>
 
@@ -1685,7 +1671,7 @@ export default function StorefrontView({ customer, onCustomerUpdated }) {
                     <label className="block text-xs font-bold text-slate-800 mb-1.5">
                       Curated Brand Palettes
                     </label>
-                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                    <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5">
                       {COLOR_PRESETS.map((preset) => (
                         <button
                           key={preset.name}
@@ -1694,7 +1680,7 @@ export default function StorefrontView({ customer, onCustomerUpdated }) {
                             setPrimaryColor(preset.primary);
                             setSecondaryColor(preset.secondary);
                           }}
-                          className={`p-2.5 rounded-xl border text-left flex items-center gap-2.5 transition-all cursor-pointer ${
+                          className={`p-2 rounded-xl border text-left flex items-center gap-2 transition-all cursor-pointer ${
                             primaryColor === preset.primary
                               ? 'border-slate-900 bg-slate-50 ring-1 ring-slate-900 shadow-2xs'
                               : 'border-slate-200 hover:border-slate-300'
