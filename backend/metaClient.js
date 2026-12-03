@@ -407,7 +407,7 @@ export async function pushCampaignToMeta(customer, campaign) {
           message: campaign.adPrimaryText || campaign.name,
           name: campaign.adHeadline || 'Pay on Delivery • Same-Day Campus Drop',
           call_to_action: {
-            type: campaign.callToAction === 'ORDER_NOW'
+            type: campaign.callToAction === 'ORDER_NOW' || campaign.callToAction === 'SEND_WHATSAPP_MESSAGE'
               ? 'ORDER_NOW'
               : campaign.callToAction === 'SHOP_NOW'
                 ? 'SHOP_NOW'
