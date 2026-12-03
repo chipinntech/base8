@@ -1394,7 +1394,7 @@ function getExpressCountdown(funnel) {
   const hrs = String(Math.floor((diff % 86400) / 3600)).padStart(2, '0');
   const mins = String(Math.floor((diff % 3600) / 60)).padStart(2, '0');
   const secs = String(diff % 60).padStart(2, '0');
-  return days > 0 ? `${days}d ${hrs}:${mins}:${secs}` : `${hrs}:${mins}:${secs}`;
+  return days > 0 ? `${days}d : ${hrs}h : ${mins}m : ${secs}s` : `${hrs}h : ${mins}m : ${secs}s`;
 }
 
 function ExpressOfferFunnel({
@@ -1519,17 +1519,17 @@ function ExpressOfferFunnel({
     <div className="min-h-screen bg-[#F8F6F4] text-[#1D1417] font-sans flex flex-col">
       {/* Top Batch Countdown Bar */}
       <div
-        className="w-full text-white px-3 py-2 text-center shadow-xs sticky top-0 z-30"
+        className="w-full text-white px-4 py-2.5 text-center shadow-xs sticky top-0 z-30"
         style={{ background: brandGradient }}
       >
-        <div className="max-w-lg mx-auto flex items-center justify-between gap-2 text-[11px] font-bold">
-          <span className="inline-flex items-center gap-1.5 truncate">
-            <Clock className="w-3.5 h-3.5 text-amber-300 shrink-0" />
-            <span className="truncate">{funnel.expressOfferLabel || "Today's Dispatch Batch"}</span>
-          </span>
-          <span className="font-mono bg-black/25 px-2.5 py-0.5 rounded-full text-amber-200 tracking-wider shrink-0">
-            Ends in {countdown}
-          </span>
+        <div className="max-w-lg mx-auto flex flex-col items-center justify-center gap-1">
+          <div className="inline-flex items-center gap-1.5 text-[11px] font-semibold tracking-wide text-white/90 uppercase">
+            <Clock className="w-3.5 h-3.5 text-white/80 shrink-0" />
+            <span>{funnel.expressOfferLabel || "Today's Dispatch Batch"} · Offer ends in</span>
+          </div>
+          <div className="font-mono bg-black/25 backdrop-blur-xs px-3.5 py-1 rounded-full text-xs font-bold text-white tracking-wider">
+            {countdown}
+          </div>
         </div>
       </div>
 
