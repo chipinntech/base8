@@ -634,7 +634,7 @@ app.post('/api/wallet/paystack/initialize', async (req, res) => {
           ? customer.email.trim()
           : `merchant_${cleanPhone || customer.id || Date.now()}@base8.store`;
 
-    const origin = req.headers.origin || 'https://base8-growth.vercel.app';
+    const origin = req.headers.origin || 'https://base8growth.vercel.app';
     const channels = method === 'Visa / Mastercard' ? ['card'] : ['mobile_money', 'card'];
 
     const paystackRes = await fetch('https://api.paystack.co/transaction/initialize', {

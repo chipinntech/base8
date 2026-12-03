@@ -383,7 +383,7 @@ export async function pushCampaignToMeta(customer, campaign) {
       if (pageId && metaAdSetId) {
         const destLink = campaign.destinationUrl && campaign.destinationUrl.startsWith('http')
           ? campaign.destinationUrl
-          : `https://base8-growth.vercel.app/f/${customer.funnel?.slug || 'store'}`;
+          : `https://base8growth.vercel.app/f/${customer.funnel?.slug || 'store'}`;
 
         // Upload base64 flyer image to Meta /adimages if provided
         let imageHash = null;
