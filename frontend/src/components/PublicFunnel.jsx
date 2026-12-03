@@ -1510,7 +1510,8 @@ function ExpressOfferFunnel({
   };
 
   const buildWhatsappFollowupUrl = () => {
-    const phoneDigits = (whatsappNumber || '233240000001').replace(/\D/g, '');
+    const rawDigits = (whatsappNumber || '233240000001').replace(/\D/g, '');
+    const phoneDigits = rawDigits.startsWith('0') && rawDigits.length === 10 ? `233${rawDigits.slice(1)}` : rawDigits;
     const msg = [
       `Hi ${storeName}! I just reserved an Express Order on Base 8:`,
       `Order Code: *${confirmedOrder?.orderCode || ''}*`,
