@@ -44,11 +44,13 @@ import { apiFetch, formatGhs } from '../api';
 import VerificationModal from './VerificationModal';
 import { compressImage, formatBytes } from '../utils/imageCompressor';
 
+// Each preset maps to verified Meta map pins in backend/metaClient.js (GHANA_LOCATION_TARGETS)
 const LOCATION_PRESETS = [
-  'Legon / East Legon, Accra',
-  'KNUST / Kumasi',
-  'UCC / Cape Coast',
+  'Legon & East Legon',
+  'KNUST campus',
+  'UCC campus',
   'All Accra',
+  'All Kumasi',
   'All Ghana',
 ];
 
@@ -152,7 +154,7 @@ export default function CampaignsView({ customer, metaData, onCustomerUpdated, o
   const [channel, setChannel] = useState('Facebook, Instagram & WhatsApp Status (Advantage+)');
   const [mediaType, setMediaType] = useState('image');
   const [mediaUrl, setMediaUrl] = useState('');
-  const [location, setLocation] = useState('Legon / East Legon, Accra');
+  const [location, setLocation] = useState('Legon & East Legon');
   const [ageRange, setAgeRange] = useState('18–26');
   const [gender, setGender] = useState('All');
   const [interests, setInterests] = useState('Campus students, streetwear, sneakers');
@@ -272,7 +274,7 @@ export default function CampaignsView({ customer, metaData, onCustomerUpdated, o
       customer.funnel?.subheadline || 'Limited batch drop. Tap below to order direct on WhatsApp with instant delivery.'
     );
     setCallToAction('SEND_WHATSAPP_MESSAGE');
-    setLocation('Legon / East Legon, Accra');
+    setLocation('Legon & East Legon');
     setAgeRange('18–26');
     setGender('All');
     setInterests('Campus students, streetwear, sneakers');
@@ -744,8 +746,21 @@ export default function CampaignsView({ customer, metaData, onCustomerUpdated, o
                     {selectedCampaign.audience?.ageRange || '18–26'} · {selectedCampaign.audience?.gender || 'All Genders'}
                   </span>
                 </div>
+                {selectedCampaign.targetingSummary && (
+                  <div className="flex justify-between gap-3">
+                    <span className="text-slate-500">Sent to Meta</span>
+                    <span className="font-semibold text-slate-900 text-right">
+                      {selectedCampaign.targetingSummary}
+                    </span>
+                  </div>
+                )}
+                {selectedCampaign.targetingNotice && (
+                  <div className="text-[11px] text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-2.5 py-1.5">
+                    {selectedCampaign.targetingNotice}
+                  </div>
+                )}
                 <div className="flex justify-between gap-3">
-                  <span className="text-slate-500">Interests &amp; Tags</span>
+                  <span className="text-slate-500">Ad Angle Keywords</span>
                   <span className="font-medium text-slate-800 text-right max-w-[65%] truncate">
                     {selectedCampaign.audience?.interests || 'Campus students, sneakers'}
                   </span>
@@ -1602,6 +1617,9 @@ export default function CampaignsView({ customer, metaData, onCustomerUpdated, o
                         </button>
                       ))}
                     </div>
+                    <p className="text-[11px] text-slate-500 mt-1.5 leading-snug">
+                      Campus presets target the campus and nearby hostels (about 3 km). You can also type UPSA, Ashesi, Cape Coast, Tema, Tamale, Takoradi or Ho. Anything else targets all of Ghana. After launch, check "Sent to Meta" on the campaign to see exactly what was targeted.
+                    </p>
                   </div>
 
                   <div className="grid grid-cols-2 gap-3">
@@ -1639,8 +1657,11 @@ export default function CampaignsView({ customer, metaData, onCustomerUpdated, o
 
                   <div>
                     <label className="block text-xs font-semibold text-slate-800 mb-1.5">
-                      Audience Interests / Product Category
+                      Ad Angle Keywords
                     </label>
+                    <p className="text-[11px] text-slate-500 mb-1.5 leading-snug">
+                      Not sent to Meta as interest targeting. Meta finds buyers from your ad's words and image, so put these keywords in your headline and text.
+                    </p>
                     <input
                       type="text"
                       placeholder="e.g. University students, sneakers, thrift fashion"
@@ -1807,7 +1828,7 @@ export default function CampaignsView({ customer, metaData, onCustomerUpdated, o
                     </div>
 
                     <div className="pt-2 border-t border-slate-200 text-xs">
-                      <span className="text-slate-400 block">Target Interests</span>
+                      <span className="text-slate-400 block">Ad Angle Keywords</span>
                       <span className="font-medium text-slate-700">{interests}</span>
                     </div>
 

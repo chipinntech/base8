@@ -1,7 +1,7 @@
 import express from 'express';
 import cors from 'cors';
 import { initDb, readDb, writeDb, saveDb } from './store.js';
-import { getMetaOverview, sendMetaConversionEvent, pushCampaignToMeta, updateMetaCampaignStatus, deleteMetaCampaign, getMetaCampaignSpendGhs } from './metaClient.js';
+import { getMetaOverview, sendMetaConversionEvent, pushCampaignToMeta, updateMetaCampaignStatus, deleteMetaCampaign, getMetaCampaignSpendGhs, resolveMetaTargeting } from './metaClient.js';
 import {
   hashPassword,
   verifyPassword,
@@ -1094,7 +1094,7 @@ app.post('/api/customers/:id/campaigns', async (req, res) => {
     callToAction: String(callToAction || 'SEND_WHATSAPP_MESSAGE').trim(),
     budget: Number(budget || 500),
     durationDays: Number(durationDays || 7),
-    location: String(location || 'Legon / East Legon, Accra'),
+    location: String(location || 'Legon & East Legon'),
     audience: {
       ageRange: String(ageRange || '18–26'),
       gender: String(gender || 'All'),
@@ -1113,6 +1113,11 @@ app.post('/api/customers/:id/campaigns', async (req, res) => {
     salesGhs: 0,
     createdAt: new Date().toISOString(),
   };
+
+  // Record exactly what Meta will target so the merchant sees the real audience
+  const resolvedTargeting = resolveMetaTargeting(newCampaign);
+  newCampaign.targetingSummary = resolvedTargeting.summary;
+  newCampaign.targetingNotice = resolvedTargeting.notice;
 
   // Attempt live push to Meta Ads API if merchant credentials exist
   const metaResult = await pushCampaignToMeta(db.customers[idx], newCampaign);

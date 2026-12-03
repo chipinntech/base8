@@ -55,6 +55,94 @@ function extractActionCount(actions = [], targetTypes = []) {
     .reduce((sum, a) => sum + Number(a.value || 0), 0);
 }
 
+/**
+ * Known Ghana campuses / cities mapped to Meta `custom_locations` pins.
+ * Coordinates are WGS84 (checked against Wikipedia / LatLong.net, Dec 2026).
+ * Meta accepts a custom_locations radius of 1–80 km.
+ *
+ * - Every matching place is targeted (e.g. "UCC / Cape Coast" -> campus pin + town pin).
+ * - Matching is whole-word, and a matched phrase is removed before the next check,
+ *   so "East Legon" never also triggers the separate "Legon" campus pin.
+ * - `city` places (Accra, Kumasi) are skipped when a more specific place inside them
+ *   (`within`) was also named, so "Legon, Accra" stays on Legon instead of all of Accra.
+ */
+const GHANA_LOCATION_TARGETS = [
+  { keys: ['east legon'], name: 'East Legon', within: 'accra', lat: 5.6360, lng: -0.1590, radiusKm: 2.5 },
+  { keys: ['university of ghana', 'legon'], name: 'UG Legon campus', within: 'accra', lat: 5.6508, lng: -0.1869, radiusKm: 3 },
+  { keys: ['upsa'], name: 'UPSA campus', within: 'accra', lat: 5.6599, lng: -0.1666, radiusKm: 1.5 },
+  { keys: ['ashesi', 'berekuso'], name: 'Ashesi / Berekuso', within: 'accra', lat: 5.7597, lng: -0.2197, radiusKm: 2 },
+  { keys: ['tema'], name: 'Tema', within: 'accra', lat: 5.6698, lng: -0.0166, radiusKm: 8 },
+  { keys: ['knust'], name: 'KNUST campus', within: 'kumasi', lat: 6.6760, lng: -1.5690, radiusKm: 3 },
+  { keys: ['ucc', 'university of cape coast'], name: 'UCC campus', lat: 5.1110, lng: -1.2880, radiusKm: 3 },
+  { keys: ['cape coast'], name: 'Cape Coast town', lat: 5.1053, lng: -1.2466, radiusKm: 5 },
+  { keys: ['tamale'], name: 'Tamale', lat: 9.4034, lng: -0.8424, radiusKm: 12 },
+  { keys: ['sekondi takoradi', 'sekondi-takoradi', 'takoradi', 'sekondi'], name: 'Sekondi-Takoradi', lat: 4.9200, lng: -1.7400, radiusKm: 12 },
+  { keys: ['uhas', 'ho'], name: 'Ho', lat: 6.6119, lng: 0.4703, radiusKm: 8 },
+  { keys: ['kumasi'], name: 'Kumasi city', city: 'kumasi', lat: 6.6885, lng: -1.6244, radiusKm: 15 },
+  { keys: ['accra'], name: 'Greater Accra', city: 'accra', lat: 5.6037, lng: -0.1870, radiusKm: 25 },
+];
+
+/**
+ * Translates the merchant's human-readable location + gender into Meta targeting fields.
+ * Unrecognised locations fall back to all of Ghana and say so in `notice`.
+ */
+export function resolveMetaTargeting(campaign = {}) {
+  const rawLocation = String(campaign.location || '').trim();
+  let remaining = rawLocation.toLowerCase();
+  // Whole-word match so "ho" does not match "hostel" (keys are plain letters/spaces/hyphens)
+  const wordRegex = (key) => new RegExp(`\\b${key}\\b`, 'g');
+
+  let geoLocations = { countries: ['GH'] };
+  let locationLabel = 'All of Ghana';
+  let notice = '';
+
+  const isAllGhana = !rawLocation || /all ghana|nationwide|whole ghana/.test(remaining) || remaining === 'ghana';
+  if (!isAllGhana) {
+    const matched = [];
+    for (const target of GHANA_LOCATION_TARGETS) {
+      const hit = target.keys.find((k) => wordRegex(k).test(remaining));
+      if (hit) {
+        matched.push(target);
+        target.keys.forEach((k) => { remaining = remaining.replace(wordRegex(k), ' '); });
+      }
+    }
+    const specificCities = new Set(matched.filter((t) => t.within).map((t) => t.within));
+    const pins = matched.filter((t) => !(t.city && specificCities.has(t.city)));
+
+    if (pins.length > 0) {
+      geoLocations = {
+        custom_locations: pins.map((p) => ({
+          latitude: p.lat,
+          longitude: p.lng,
+          radius: p.radiusKm,
+          distance_unit: 'kilometer',
+        })),
+      };
+      locationLabel = pins.map((p) => `${p.name} (${p.radiusKm} km)`).join(' + ');
+    } else {
+      notice = `Location "${rawLocation}" is not recognised yet, so this ad targets all of Ghana.`;
+    }
+  }
+
+  const genderRaw = String(campaign.audience?.gender || 'All').toLowerCase();
+  let genders;
+  let genderLabel = 'All genders';
+  if (genderRaw.startsWith('wom') || genderRaw.startsWith('fem')) {
+    genders = [2];
+    genderLabel = 'Women';
+  } else if (genderRaw.startsWith('men') || genderRaw.startsWith('male')) {
+    genders = [1];
+    genderLabel = 'Men';
+  }
+
+  return {
+    geoLocations,
+    genders,
+    summary: `${locationLabel} · ${genderLabel}`,
+    notice,
+  };
+}
+
 const LEAD_ACTION_TYPES = [
   'lead',
   'onsite_conversion.messaging_conversation_started_7d',
@@ -312,15 +400,17 @@ export async function pushCampaignToMeta(customer, campaign) {
       }
     }
 
+    const resolvedTargeting = resolveMetaTargeting(campaign);
     const targetingObj = {
-      geo_locations: {
-        countries: ['GH'],
-      },
+      geo_locations: resolvedTargeting.geoLocations,
       age_min: ageMin,
       age_max: ageMax,
       publisher_platforms: publisherPlatforms,
       targeting_automation: { advantage_audience: 0 },
     };
+    if (resolvedTargeting.genders) {
+      targetingObj.genders = resolvedTargeting.genders;
+    }
     if (whatsappPositions.length > 0) {
       targetingObj.whatsapp_positions = whatsappPositions;
     }
