@@ -1284,7 +1284,7 @@ app.post('/api/customers/:id/campaigns', async (req, res) => {
   const fit = fitCampaignDuration(campBudget, durationDays || 7, budgetRules.minDailyGhs);
   if (!fit.ok) {
     return res.status(400).json({
-      error: `The smallest campaign is GH₵ ${budgetRules.minDailyGhs.toFixed(2)}, which runs for 1 day. Meta does not accept less per day.`,
+      error: `Meta's minimum ad budget is US$1 a day (about GH₵ ${budgetRules.minDailyGhs.toFixed(2)}). Add a little more to launch for 1 day.`,
       code: 'BUDGET_TOO_SMALL',
       minDailyGhs: budgetRules.minDailyGhs,
     });
@@ -1416,7 +1416,7 @@ app.post('/api/customers/:id/campaigns', async (req, res) => {
   newCampaign.endsAt = metaResult.endsAt || new Date(Date.now() + newCampaign.durationDays * 86400000).toISOString();
   newCampaign.metaNotice = [
     fit.shortened
-      ? `Your GH₵ ${campBudget.toFixed(2)} runs for ${newCampaign.durationDays} day${newCampaign.durationDays > 1 ? 's' : ''} (Meta needs about GH₵ ${budgetRules.minDailyGhs.toFixed(2)} a day).`
+      ? `Meta's minimum is US$1 a day (about GH₵ ${budgetRules.minDailyGhs.toFixed(2)}), so your GH₵ ${campBudget.toFixed(2)} covers ${newCampaign.durationDays} day${newCampaign.durationDays > 1 ? 's' : ''}. The ad stops on its own when the budget is used.`
       : '',
     metaResult.notice || '',
   ].filter(Boolean).join(' ');

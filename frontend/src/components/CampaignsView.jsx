@@ -1836,9 +1836,9 @@ export default function CampaignsView({ customer, metaData, onCustomerUpdated, o
                     }`}
                   >
                     {budgetTooSmall
-                      ? `Meta needs at least about ${formatGhs(minDailyGhs)} for one day. Increase your budget to launch.`
+                      ? `Meta's minimum is US$1 a day (about ${formatGhs(minDailyGhs)}). Add a little more to launch for 1 day.`
                       : runDays < requestedDays
-                      ? `Your ${formatGhs(Number(budget || 0))} will run for ${runDays} day${runDays > 1 ? 's' : ''} instead of ${requestedDays}, because Meta needs about ${formatGhs(minDailyGhs)} a day. Short bursts work well: you can launch again any time.`
+                      ? `Meta's minimum is US$1 a day (about ${formatGhs(minDailyGhs)}), so your ${formatGhs(Number(budget || 0))} covers ${runDays} day${runDays > 1 ? 's' : ''} of the ${requestedDays} you picked. Your ad stops on its own when the budget is used, and you can top up and relaunch any time.`
                       : `Runs ${runDays} day${runDays > 1 ? 's' : ''}, then stops on its own. Meta can never spend more than ${formatGhs(Number(budget || 0))}.`}
                   </div>
 
