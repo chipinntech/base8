@@ -1495,7 +1495,10 @@ app.delete('/api/customers/:id/campaigns/:campaignId', async (req, res) => {
   const [removed] = campaigns.splice(cIdx, 1);
 
   // Fetch real Meta spend BEFORE deleting so we refund only unspent budget to walletBalance
-  let spentGhs = Number(removed?.spendGhs || 0);
+  let spentGhs = Math.max(
+    Number(removed?.spendGhs || 0),
+    Number((Number(removed?.spend || 0) * 13.5).toFixed(2))
+  );
   if (removed?.metaCampaignId) {
     const spendInfo = await getMetaCampaignSpendGhs(db.customers[idx], removed.metaCampaignId);
     if (spendInfo.ok) {
@@ -1698,6 +1701,10 @@ function rememberCampaignStats(customer, liveById) {
     STAT_FIELDS.forEach((f) => {
       camp[f] = Number(live[f] || 0);
     });
+    camp.spendGhs = Math.max(
+      Number(camp.spendGhs || 0),
+      Number((Number(live.spend || 0) * 13.5).toFixed(2))
+    );
     camp.statsUpdatedAt = new Date().toISOString();
     changed = true;
   }
@@ -2487,6 +2494,27 @@ app.get('/api/health/ping-supabase', async (_req, res) => {
 });
 
 await initDb();
+
+// One-time idempotent adjustment for Elite Clothing's prior $0.87 Meta spend refunded during API block
+(() => {
+  const db = readDb();
+  const elite = db.customers.find((c) => c.id === 'cust-1796108037755');
+  if (elite) {
+    if (!Array.isArray(elite.walletTransactions)) elite.walletTransactions = [];
+    const alreadyAdjusted = elite.walletTransactions.some((t) => t.id === 'tx-adj-elite-087');
+    if (!alreadyAdjusted && Number(elite.walletBalance || 0) >= 11) {
+      elite.walletBalance = Number((Number(elite.walletBalance) - 11).toFixed(2));
+      elite.walletTransactions.unshift({
+        id: 'tx-adj-elite-087',
+        type: 'debit',
+        amount: 11,
+        description: 'Prior Meta ad spend reconciliation ($0.87 across Dec 1-2 campaigns)',
+        createdAt: new Date().toISOString(),
+      });
+      saveDb(db).catch((err) => console.warn('[Elite Wallet Adj Warning]:', err.message));
+    }
+  }
+})();
 
 app.listen(PORT, () => {
   console.log(`Base8 API running on http://localhost:${PORT}`);
