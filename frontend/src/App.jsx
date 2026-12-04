@@ -222,11 +222,11 @@ function MainApp() {
       null;
 
     const navItems = [
-      { id: 'owner', label: 'Dashboard', icon: LayoutDashboard, badge: null },
-      { id: 'campaigns', label: 'Campaigns', icon: Megaphone, badge: 'Meta' },
-      { id: 'storefront', label: 'Webpage & Store', icon: Store, badge: 'Live' },
-      { id: 'meta', label: 'Meta API & Pixel', icon: Radio, badge: null },
-      { id: 'settings', label: 'Settings', icon: SlidersHorizontal, badge: null },
+      { id: 'owner', label: 'Dashboard', short: 'Home', icon: LayoutDashboard, badge: null },
+      { id: 'campaigns', label: 'Campaigns', short: 'Ads', icon: Megaphone, badge: 'Meta' },
+      { id: 'storefront', label: 'Webpage & Store', short: 'Store', icon: Store, badge: 'Live' },
+      { id: 'meta', label: 'Meta API & Pixel', short: 'Meta', icon: Radio, badge: null },
+      { id: 'settings', label: 'Settings', short: 'Settings', icon: SlidersHorizontal, badge: null },
     ];
 
     const clientInitials = activeCustomer?.name
@@ -418,21 +418,30 @@ function MainApp() {
         {/* Main Workspace */}
         <div className="flex-1 min-w-0 flex flex-col">
           {/* Clean White Top Bar */}
-          <header className="h-14 bg-white/95 backdrop-blur-md border-b border-slate-200/90 px-4 sm:px-8 flex items-center justify-between sticky top-0 z-20">
-            <div className="flex items-center gap-3">
+          <header className="h-14 bg-white/95 backdrop-blur-md border-b border-slate-200/90 px-3 sm:px-8 flex items-center justify-between gap-2 sticky top-0 z-20">
+            <div className="flex items-center gap-2.5 min-w-0">
               <button
                 type="button"
                 onClick={() => setSidebarOpen(true)}
-                className="lg:hidden p-2 rounded-xl border border-slate-200 text-slate-600 hover:bg-slate-50 cursor-pointer"
+                aria-label="Open menu"
+                className="lg:hidden p-2 rounded-xl border border-slate-200 text-slate-600 hover:bg-slate-50 cursor-pointer shrink-0"
               >
                 <Menu className="w-4 h-4" />
               </button>
+
+              {/* Phone: store name in the top bar (the sidebar is hidden) */}
+              <div className="sm:hidden min-w-0">
+                <span className="block text-sm font-bold text-slate-900 truncate">{activeCustomer?.name || 'My Store'}</span>
+                <span className="block text-[10px] text-slate-500 truncate">
+                  {navItems.find((n) => n.id === activeTab)?.label || 'Dashboard'}
+                </span>
+              </div>
 
               <div className="hidden sm:flex items-center gap-2">
                 <span className="text-xs font-bold text-slate-900">{activeCustomer?.name || 'Store Dashboard'}</span>
                 <span className="inline-flex items-center gap-1 text-[10px] font-mono px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200">
                   <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
-                  Andromeda AI Active
+                  Live
                 </span>
               </div>
             </div>
@@ -446,17 +455,19 @@ function MainApp() {
                 type="button"
                 onClick={() => loadCustomerData(activeCustomerId)}
                 disabled={metaLoading}
-                className="inline-flex items-center gap-1.5 text-xs font-bold px-4 py-2 rounded-xl bg-slate-950 hover:bg-slate-800 text-white shadow-xs transition-colors cursor-pointer disabled:opacity-50"
+                aria-label="Sync Meta"
+                className="inline-flex items-center gap-1.5 text-xs font-bold px-3 sm:px-4 py-2 rounded-xl bg-slate-950 hover:bg-slate-800 text-white shadow-xs transition-colors cursor-pointer disabled:opacity-50 shrink-0"
               >
                 <RefreshCw className={`w-3.5 h-3.5 ${metaLoading ? 'animate-spin' : ''}`} />
-                <span>Sync Meta</span>
+                <span className="hidden sm:inline">Sync Meta</span>
+                <span className="sm:hidden">Sync</span>
               </button>
             </div>
           </header>
 
           {/* New Client Modal */}
           {showNewCustomer && (
-            <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/40 backdrop-blur-xs">
+            <div className="fixed inset-0 z-50 flex items-start sm:items-center justify-center overflow-y-auto p-4 bg-slate-900/40 backdrop-blur-xs">
               <form
                 onSubmit={handleCreateCustomer}
                 className="bg-white rounded-2xl border border-slate-200 shadow-xl w-full max-w-md p-6 space-y-4"
@@ -524,7 +535,7 @@ function MainApp() {
           )}
 
           {/* Page Body */}
-          <main className="flex-1 p-3 sm:px-6 sm:py-4 max-w-7xl w-full mx-auto">
+          <main className="flex-1 p-3 pb-28 sm:px-6 sm:py-4 sm:pb-28 lg:pb-4 max-w-7xl w-full mx-auto">
             {activeTab === 'owner' && (
               <BusinessOwnerView
                 customer={activeCustomer}
@@ -567,6 +578,42 @@ function MainApp() {
               />
             )}
           </main>
+
+          {/* Phone & tablet bottom navigation */}
+          <nav
+            className="lg:hidden fixed bottom-0 inset-x-0 z-30 bg-white/95 backdrop-blur-md border-t border-slate-200 pb-[env(safe-area-inset-bottom)]"
+            aria-label="Main"
+          >
+            <div className="grid grid-cols-5 max-w-xl mx-auto">
+              {navItems.map((item) => {
+                const Icon = item.icon;
+                const isActive = activeTab === item.id || (item.id === 'storefront' && activeTab === 'funnel');
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => {
+                      setActiveTab(item.id);
+                      window.scrollTo({ top: 0 });
+                    }}
+                    aria-current={isActive ? 'page' : undefined}
+                    className={`flex flex-col items-center justify-center gap-1 py-2.5 text-[11px] font-semibold cursor-pointer transition-colors ${
+                      isActive ? 'text-slate-950' : 'text-slate-500 hover:text-slate-800'
+                    }`}
+                  >
+                    <span
+                      className={`flex items-center justify-center w-10 h-7 rounded-full transition-colors ${
+                        isActive ? 'bg-[#84CC16]/25' : ''
+                      }`}
+                    >
+                      <Icon className={`w-5 h-5 ${isActive ? 'text-[#3f6212]' : ''}`} />
+                    </span>
+                    {item.short}
+                  </button>
+                );
+              })}
+            </div>
+          </nav>
 
           {showVerificationModal && activeCustomer && (
             <VerificationModal

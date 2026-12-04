@@ -1215,7 +1215,7 @@ export default function CampaignsView({ customer, metaData, onCustomerUpdated, o
 
       {/* MULTI-PAGE STEP MODAL FOR CAMPAIGN CREATION */}
       {showCreate && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-xs overflow-y-auto">
+        <div className="fixed inset-0 z-50 flex items-start sm:items-center justify-center overflow-y-auto p-4 bg-slate-900/50 backdrop-blur-xs">
           <div className="bg-white rounded-3xl border border-slate-200 shadow-2xl w-full max-w-xl my-8 overflow-hidden flex flex-col max-h-[92vh]">
             
             {/* Modal Header & Stepper Indicator */}
@@ -2228,7 +2228,7 @@ export default function CampaignsView({ customer, metaData, onCustomerUpdated, o
       {/* LIVE AD PREVIEW MODAL (Instagram Feed, Story/Reels 9:16 & WhatsApp) */}
       {/* ========================================================================= */}
       {showAdPreviewModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-950/75 backdrop-blur-xs animate-in fade-in duration-200">
+        <div className="fixed inset-0 z-50 flex items-start sm:items-center justify-center overflow-y-auto p-3 sm:p-4 bg-slate-950/75 backdrop-blur-xs animate-in fade-in duration-200">
           <div className="bg-white rounded-3xl border border-slate-200 shadow-2xl w-full max-w-lg max-h-[94vh] flex flex-col overflow-hidden">
             
             {/* Modal Header */}
@@ -2563,7 +2563,7 @@ export default function CampaignsView({ customer, metaData, onCustomerUpdated, o
 
       {/* Edit Campaign Modal */}
       {editingCampaign && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-xs">
+        <div className="fixed inset-0 z-50 flex items-start sm:items-center justify-center overflow-y-auto p-4 bg-slate-900/50 backdrop-blur-xs">
           <form
             onSubmit={handleSaveEditCampaign}
             className="bg-white rounded-2xl border border-slate-200 shadow-xl w-full max-w-md p-6 space-y-4"
@@ -2635,7 +2635,7 @@ export default function CampaignsView({ customer, metaData, onCustomerUpdated, o
 
       {/* Delete Campaign Confirmation Modal */}
       {confirmDeleteCampaign && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-xs">
+        <div className="fixed inset-0 z-50 flex items-start sm:items-center justify-center overflow-y-auto p-4 bg-slate-900/50 backdrop-blur-xs">
           <div className="bg-white rounded-2xl border border-slate-200 shadow-xl w-full max-w-sm p-6 space-y-4">
             <div className="flex items-start gap-3">
               <div className="w-10 h-10 rounded-xl bg-red-50 text-red-600 flex items-center justify-center shrink-0">

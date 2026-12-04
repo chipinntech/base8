@@ -576,9 +576,9 @@ export default function BusinessOwnerView({
           </div>
 
           {/* ROW 2: MARKETING EFFICIENCY CARDS (SPEND, CLICKS, COST/ORDER) */}
-          <div className="grid grid-cols-3 gap-3">
+          <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
             {/* AD SPEND WITH SMALL PIE CHART */}
-            <div className="bg-white rounded-2xl border border-slate-200/90 p-3.5 sm:p-4 shadow-2xs flex items-center justify-between gap-2">
+            <div className="col-span-2 sm:col-span-1 bg-white rounded-2xl border border-slate-200/90 p-3.5 sm:p-4 shadow-2xs flex items-center justify-between gap-2">
               <div className="min-w-0 flex-1">
                 <div className="flex items-center gap-1">
                   <span className="text-[11px] font-semibold text-slate-500 truncate">Ad Spend</span>
@@ -710,7 +710,7 @@ export default function BusinessOwnerView({
 
           {/* ACTIVE CAMPAIGNS & CAMPUS GROUPS */}
           <div className="bg-white rounded-2xl border border-slate-200/90 p-5 shadow-2xs">
-            <div className="flex items-center justify-between mb-3">
+            <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 mb-3">
               <h3 className="text-sm font-bold text-slate-900">Active Campaigns &amp; Groups</h3>
               <button
                 type="button"
@@ -862,7 +862,7 @@ export default function BusinessOwnerView({
 
       {/* Create New Campaign Modal */}
       {showNewCampaign && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/40 backdrop-blur-xs">
+        <div className="fixed inset-0 z-50 flex items-start sm:items-center justify-center overflow-y-auto p-4 bg-slate-900/40 backdrop-blur-xs">
           <form
             onSubmit={handleCreateCampaign}
             className="bg-white rounded-2xl border border-slate-200 shadow-xl w-full max-w-md p-6 space-y-4"
@@ -946,7 +946,7 @@ export default function BusinessOwnerView({
 
       {/* Paystack Ghana MoMo & Card Top Up Wallet Modal */}
       {showTopUp && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-xs">
+        <div className="fixed inset-0 z-50 flex items-start sm:items-center justify-center overflow-y-auto p-4 bg-slate-900/50 backdrop-blur-xs">
           <div className="bg-white rounded-3xl border border-slate-200 shadow-2xl w-full max-w-md p-6 space-y-5 animate-in fade-in zoom-in-95 duration-200">
             {/* Modal Header */}
             <div className="flex items-center justify-between pb-3 border-b border-slate-100">
@@ -1184,7 +1184,7 @@ export default function BusinessOwnerView({
 
       {/* Log Campus / WhatsApp Order Modal */}
       {showLogOrder && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/40 backdrop-blur-xs">
+        <div className="fixed inset-0 z-50 flex items-start sm:items-center justify-center overflow-y-auto p-4 bg-slate-900/40 backdrop-blur-xs">
           <form
             onSubmit={handleLogOrder}
             className="bg-white rounded-2xl border border-slate-200 shadow-xl w-full max-w-sm p-6 space-y-4"

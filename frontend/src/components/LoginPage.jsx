@@ -81,7 +81,7 @@ export default function LoginPage({ initialMode = 'login', onNavigate }) {
       {/* ========================================================================= */}
       {/* LEFT COLUMN: HERO IMAGE & BRAND INFLUENCE */}
       {/* ========================================================================= */}
-      <div className="relative lg:w-1/2 min-h-[380px] lg:min-h-screen flex flex-col justify-between p-6 sm:p-10 lg:p-14 overflow-hidden border-b lg:border-b-0 lg:border-r border-white/10">
+      <div className="relative lg:w-1/2 min-h-[200px] sm:min-h-[380px] lg:min-h-screen flex flex-col justify-between p-5 sm:p-10 lg:p-14 overflow-hidden border-b lg:border-b-0 lg:border-r border-white/10">
         {/* Background Skyscraper Architecture Image */}
         <img
           src={loginHero}
@@ -116,34 +116,34 @@ export default function LoginPage({ initialMode = 'login', onNavigate }) {
         </div>
 
         {/* Bottom Influential Brand Building Message */}
-        <div className="relative z-10 mt-auto pt-16 space-y-4 max-w-lg">
-          <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full bg-[#84CC16]/20 border border-[#84CC16] text-[#84CC16] text-[11px] font-mono font-black tracking-widest uppercase">
+        <div className="relative z-10 mt-auto pt-8 sm:pt-16 space-y-3 sm:space-y-4 max-w-lg">
+          <div className="hidden sm:inline-flex items-center gap-2 px-3 py-1 rounded-full bg-[#84CC16]/20 border border-[#84CC16] text-[#84CC16] text-[11px] font-mono font-black tracking-widest uppercase">
             <Zap className="w-3.5 h-3.5 fill-[#84CC16]" />
             THE ARCHITECTURE OF SCALE
           </div>
 
-          <h1 className="text-3xl sm:text-4xl xl:text-5xl font-black uppercase tracking-tight text-white leading-tight">
+          <h1 className="text-2xl sm:text-4xl xl:text-5xl font-black uppercase tracking-tight text-white leading-tight">
             BUILD A BRAND THAT <span className="text-[#84CC16]">RULES THE MARKET.</span>
           </h1>
 
-          <p className="text-sm sm:text-base text-slate-200/90 leading-relaxed font-medium">
-            Great brands aren't built on vanity likes or social media noise. They are built on direct WhatsApp conversions, automated Meta AI scaling, and ruthless execution.
+          <p className="hidden sm:block text-sm sm:text-base text-slate-200/90 leading-relaxed font-medium">
+            Great brands aren't built on vanity likes. They are built on real orders: a fast WhatsApp store, Meta ads that learn from your paying customers, and steady execution.
           </p>
 
-          <div className="pt-2 flex items-center gap-6 text-xs font-mono text-slate-300 border-t border-white/15">
+          <div className="hidden sm:flex pt-2 items-center gap-6 text-xs font-mono text-slate-300 border-t border-white/15">
             <div>
-              <span className="block text-white font-black text-sm">GHS 280,000+</span>
-              <span className="text-[10px] uppercase text-slate-400">Campus GMV</span>
+              <span className="block text-white font-black text-sm">FREE STORE</span>
+              <span className="text-[10px] uppercase text-slate-400">No monthly fee</span>
             </div>
             <div className="h-7 w-px bg-white/20" />
             <div>
-              <span className="block text-white font-black text-sm">140+ MERCHANTS</span>
-              <span className="text-[10px] uppercase text-slate-400">Active Stores</span>
+              <span className="block text-white font-black text-sm">MOMO &amp; CASH</span>
+              <span className="text-[10px] uppercase text-slate-400">Pay on delivery</span>
             </div>
             <div className="h-7 w-px bg-white/20" />
             <div>
-              <span className="block text-[#84CC16] font-black text-sm">15-SEC CHECKOUT</span>
-              <span className="text-[10px] uppercase text-slate-400">MoMo Velocity</span>
+              <span className="block text-[#84CC16] font-black text-sm">META ADS</span>
+              <span className="text-[10px] uppercase text-slate-400">No Ads Manager needed</span>
             </div>
           </div>
         </div>
@@ -152,7 +152,7 @@ export default function LoginPage({ initialMode = 'login', onNavigate }) {
       {/* ========================================================================= */}
       {/* RIGHT COLUMN: CLEAN, SIMPLE, HIGH-IMPACT AUTH */}
       {/* ========================================================================= */}
-      <div className="lg:w-1/2 flex flex-col justify-center px-6 sm:px-12 lg:px-16 py-10 sm:py-16 relative z-10 bg-[#07090C]">
+      <div className="lg:w-1/2 flex flex-col justify-center px-5 sm:px-12 lg:px-16 py-6 sm:py-16 relative z-10 bg-[#07090C]">
         {/* Subtle Ambient Glow */}
         <div className="absolute top-1/3 right-10 w-96 h-96 bg-[#84CC16]/5 blur-[120px] pointer-events-none rounded-full" />
 

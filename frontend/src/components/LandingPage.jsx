@@ -10,6 +10,7 @@ import {
   Layers,
   Link2,
   Lock,
+  Menu,
   MessageCircle,
   Play,
   Rocket,
@@ -17,6 +18,7 @@ import {
   Sparkles,
   TrendingUp,
   Truck,
+  X,
   Zap,
 } from 'lucide-react';
 import Base8Logo from './Base8Logo';
@@ -111,9 +113,10 @@ const PLANS = [
 
 export default function LandingPage({ isLoggedIn, onNavigate }) {
   const [openFaq, setOpenFaq] = useState(0);
+  const [menuOpen, setMenuOpen] = useState(false);
 
   return (
-    <div className="min-h-screen bg-white text-slate-900 selection:bg-[#84CC16] selection:text-black font-sans antialiased overflow-x-hidden">
+    <div className="min-h-screen bg-white text-slate-900 selection:bg-[#84CC16] selection:text-black font-sans antialiased overflow-x-clip">
       {/* ========================================================================= */}
       {/* 1. TOP NAVBAR (CLEAN WHITE WITH SHARP BLACK & GREEN ACCENTS) */}
       {/* ========================================================================= */}
@@ -156,7 +159,7 @@ export default function LandingPage({ isLoggedIn, onNavigate }) {
             <button
               type="button"
               onClick={() => onNavigate('/login')}
-              className="text-xs uppercase tracking-wider font-bold text-slate-700 hover:text-black px-3.5 py-2 transition-colors cursor-pointer"
+              className="text-xs uppercase tracking-wider font-bold text-slate-700 hover:text-black px-2 sm:px-3.5 py-2 transition-colors cursor-pointer"
             >
               Log In
             </button>
@@ -167,8 +170,47 @@ export default function LandingPage({ isLoggedIn, onNavigate }) {
             >
               Sign Up
             </button>
+            <button
+              type="button"
+              onClick={() => setMenuOpen((open) => !open)}
+              aria-label={menuOpen ? 'Close menu' : 'Open menu'}
+              aria-expanded={menuOpen}
+              className="md:hidden inline-flex items-center justify-center w-10 h-10 rounded-xl border border-slate-200 text-slate-800 hover:bg-slate-100 cursor-pointer"
+            >
+              {menuOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
+            </button>
           </div>
         </div>
+
+        {menuOpen && (
+          <nav className="md:hidden border-t border-slate-200 bg-white px-4 py-2" aria-label="Sections">
+            {[
+              ['#how-it-works', 'How It Works'],
+              ['#engine', 'Features'],
+              ['#pricing', 'Pricing'],
+              ['#faq', 'FAQ'],
+            ].map(([href, label]) => (
+              <a
+                key={href}
+                href={href}
+                onClick={() => setMenuOpen(false)}
+                className="block py-3 text-sm uppercase tracking-widest font-black text-slate-700 hover:text-emerald-700 border-b border-slate-100 last:border-b-0"
+              >
+                {label}
+              </a>
+            ))}
+            {isLoggedIn && (
+              <button
+                type="button"
+                onClick={() => onNavigate('/dashboard')}
+                className="w-full flex items-center justify-between py-3 text-sm uppercase tracking-widest font-black text-black cursor-pointer"
+              >
+                Dashboard
+                <ArrowRight className="w-4 h-4" />
+              </button>
+            )}
+          </nav>
+        )}
       </header>
 
       {/* ========================================================================= */}

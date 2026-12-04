@@ -644,24 +644,24 @@ export default function StorefrontView({ customer, onCustomerUpdated }) {
       {/* ========================================================================= */}
       <div className="bg-white rounded-xl border border-slate-200/90 px-4 py-2.5 shadow-xs flex flex-wrap items-center justify-between gap-3">
         {/* Left: Main Tabs */}
-        <div className="flex items-center gap-1 p-0.5 bg-slate-100 rounded-lg">
+        <div className="grid grid-cols-3 w-full sm:w-auto sm:flex items-center gap-1 p-0.5 bg-slate-100 rounded-lg">
           <button
             type="button"
             onClick={() => setActiveTab('webpage')}
-            className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-bold rounded-md transition-all cursor-pointer ${
+            className={`inline-flex items-center justify-center gap-1 sm:gap-1.5 px-1.5 sm:px-3.5 py-1.5 text-[11px] sm:text-xs font-bold rounded-md transition-all cursor-pointer ${
               activeTab === 'webpage'
                 ? 'bg-slate-900 text-white shadow-xs'
                 : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/50'
             }`}
           >
             <Smartphone className="w-3.5 h-3.5" />
-            <span>Storefront &amp; Studio</span>
+            <span><span className="sm:hidden">Store</span><span className="hidden sm:inline">Storefront &amp; Studio</span></span>
           </button>
 
           <button
             type="button"
             onClick={() => setActiveTab('products')}
-            className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-bold rounded-md transition-all cursor-pointer ${
+            className={`inline-flex items-center justify-center gap-1 sm:gap-1.5 px-1.5 sm:px-3.5 py-1.5 text-[11px] sm:text-xs font-bold rounded-md transition-all cursor-pointer ${
               activeTab === 'products'
                 ? 'bg-slate-900 text-white shadow-xs'
                 : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/50'
@@ -680,14 +680,14 @@ export default function StorefrontView({ customer, onCustomerUpdated }) {
               setActiveTab('orders');
               handleRefreshOrders();
             }}
-            className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-bold rounded-md transition-all cursor-pointer ${
+            className={`inline-flex items-center justify-center gap-1 sm:gap-1.5 px-1.5 sm:px-3.5 py-1.5 text-[11px] sm:text-xs font-bold rounded-md transition-all cursor-pointer ${
               activeTab === 'orders'
                 ? 'bg-slate-900 text-white shadow-xs'
                 : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/50'
             }`}
           >
             <Truck className="w-3.5 h-3.5" />
-            <span>Live Orders</span>
+            <span><span className="sm:hidden">Orders</span><span className="hidden sm:inline">Live Orders</span></span>
             <span className="text-[10px] px-1.5 py-0.2 rounded-full font-bold bg-emerald-100 text-emerald-800">
               {orders.length}
             </span>
@@ -2103,7 +2103,7 @@ export default function StorefrontView({ customer, onCustomerUpdated }) {
 
           {/* Add / Edit Product Modal */}
           {showAddProduct && (
-            <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/50 backdrop-blur-xs">
+            <div className="fixed inset-0 z-50 flex items-start sm:items-center justify-center overflow-y-auto p-4 bg-slate-950/50 backdrop-blur-xs">
               <form
                 onSubmit={handleSaveProductForm}
                 className="bg-white rounded-2xl border border-slate-200 shadow-2xl w-full max-w-lg p-5 space-y-3.5 max-h-[90vh] overflow-y-auto"
@@ -2473,7 +2473,7 @@ export default function StorefrontView({ customer, onCustomerUpdated }) {
 
           {/* Add Order Modal */}
           {showAddOrder && (
-            <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/50 backdrop-blur-xs">
+            <div className="fixed inset-0 z-50 flex items-start sm:items-center justify-center overflow-y-auto p-4 bg-slate-950/50 backdrop-blur-xs">
               <form
                 onSubmit={handleCreateManualOrder}
                 className="bg-white rounded-2xl border border-slate-200 shadow-2xl w-full max-w-md p-5 space-y-3.5"
