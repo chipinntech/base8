@@ -1654,6 +1654,63 @@ app.get('/api/meta/partner-info', (_req, res) => {
   });
 });
 
+// Lifetime Meta stats only ever grow. Keep the last known numbers on each campaign so they survive
+// pausing, Meta API hiccups (empty or missing insights) and server restarts.
+const STAT_FIELDS = ['spend', 'impressions', 'reach', 'clicks', 'ctr', 'cpc', 'cpm', 'leads'];
+
+function rememberCampaignStats(customer, liveById) {
+  let changed = false;
+  for (const camp of customer.campaigns || []) {
+    const live = camp.metaCampaignId ? liveById[camp.metaCampaignId] : null;
+    if (!live) continue;
+    const isNewer = Number(live.impressions || 0) >= Number(camp.impressions || 0)
+      && Number(live.spend || 0) >= Number(camp.spend || 0);
+    if (!isNewer) continue;
+    STAT_FIELDS.forEach((f) => {
+      camp[f] = Number(live[f] || 0);
+    });
+    camp.statsUpdatedAt = new Date().toISOString();
+    changed = true;
+  }
+  return changed;
+}
+
+/** Best numbers for a campaign: live Meta data unless it is behind what we already saw. */
+function campaignStatsRow(camp, live) {
+  const useLive = live
+    && Number(live.impressions || 0) >= Number(camp.impressions || 0)
+    && Number(live.spend || 0) >= Number(camp.spend || 0);
+  const src = useLive ? live : camp;
+  const row = {
+    id: camp.metaCampaignId,
+    name: camp.name,
+    status: (live && live.status) || camp.status,
+    objective: (live && live.objective) || null,
+    statsUpdatedAt: useLive ? new Date().toISOString() : camp.statsUpdatedAt || null,
+    fromCache: !useLive,
+  };
+  STAT_FIELDS.forEach((f) => {
+    row[f] = Number(src[f] || 0);
+  });
+  return row;
+}
+
+function summarizeCampaignRows(rows) {
+  const spend = Number(rows.reduce((s, c) => s + Number(c.spend || 0), 0).toFixed(2));
+  const impressions = rows.reduce((s, c) => s + Number(c.impressions || 0), 0);
+  const clicks = rows.reduce((s, c) => s + Number(c.clicks || 0), 0);
+  const leads = rows.reduce((s, c) => s + Number(c.leads || 0), 0);
+  return {
+    spend,
+    impressions,
+    clicks,
+    ctr: impressions > 0 ? Number(((clicks / impressions) * 100).toFixed(2)) : 0,
+    cpc: clicks > 0 ? Number((spend / clicks).toFixed(2)) : 0,
+    leads,
+    costPerLead: leads > 0 ? Number((spend / leads).toFixed(2)) : 0,
+  };
+}
+
 app.get('/api/customers/:id/meta', async (req, res) => {
   const db = readDb();
   const customer = db.customers.find((c) => c.id === req.params.id);
@@ -1661,52 +1718,55 @@ app.get('/api/customers/:id/meta', async (req, res) => {
     return res.status(404).json({ error: 'Customer not found' });
   }
 
+  // This store's own campaigns, fetched by id (paused ones included)
+  const ownMetaIds = (customer.campaigns || []).map((c) => c.metaCampaignId).filter(Boolean);
+  let liveById = {};
+  let liveNotice = '';
   try {
-    const overview = await getMetaOverview(customer);
+    liveById = await getCampaignInsightsByIds(customer, ownMetaIds);
+  } catch (err) {
+    liveNotice = err.message;
+  }
 
-    // Strictly isolate campaigns & metrics per store when using Base 8's shared Meta Ad Account
-    if (!customer.useCustomMeta) {
-      const ownedMetaIds = new Set(
-        (customer.campaigns || []).map((c) => c.metaCampaignId).filter(Boolean)
-      );
-      // Fetch this store's campaigns by id: the shared account list is capped and mixes all stores
-      const byId = await getCampaignInsightsByIds(customer, [...ownedMetaIds]);
-      const scopedCampaigns = Object.keys(byId).length > 0
-        ? Object.values(byId)
-        : (overview.campaigns || []).filter((mc) => ownedMetaIds.has(mc.id));
-      const spend = Number(scopedCampaigns.reduce((s, c) => s + Number(c.spend || 0), 0).toFixed(2));
-      const impressions = scopedCampaigns.reduce((s, c) => s + Number(c.impressions || 0), 0);
-      const clicks = scopedCampaigns.reduce((s, c) => s + Number(c.clicks || 0), 0);
-      const leads = scopedCampaigns.reduce((s, c) => s + Number(c.leads || 0), 0);
+  // Use the live copy of the store: it may have been replaced while we waited on Meta
+  const current = readDb().customers.find((c) => c.id === customer.id) || customer;
+  if (rememberCampaignStats(current, liveById)) writeDb(readDb());
+  const ownRows = (current.campaigns || [])
+    .filter((c) => c.metaCampaignId)
+    .map((c) => campaignStatsRow(c, liveById[c.metaCampaignId]));
+  const usingCache = ownRows.some((r) => r.fromCache && r.impressions > 0);
 
-      overview.campaigns = scopedCampaigns;
-      overview.summary = {
-        spend,
-        impressions,
-        clicks,
-        ctr: impressions > 0 ? Number(((clicks / impressions) * 100).toFixed(2)) : 0,
-        cpc: clicks > 0 ? Number((spend / clicks).toFixed(2)) : 0,
-        leads,
-        costPerLead: leads > 0 ? Number((spend / leads).toFixed(2)) : 0,
-      };
-    }
+  if (!current.useCustomMeta) {
+    return res.json({
+      mode: 'live',
+      message: usingCache
+        ? 'Some numbers are the last ones received from Meta.'
+        : 'Connected to Meta',
+      notice: liveNotice || undefined,
+      summary: summarizeCampaignRows(ownRows),
+      campaigns: ownRows,
+    });
+  }
 
+  // Merchant's own ad account: whole-account overview plus any Base 8 campaigns missing from it
+  try {
+    const overview = await getMetaOverview(current);
+    const listed = new Set((overview.campaigns || []).map((c) => c.id));
+    overview.campaigns = [
+      ...(overview.campaigns || []).map((mc) => {
+        const local = (current.campaigns || []).find((c) => c.metaCampaignId === mc.id);
+        return local ? { ...mc, ...campaignStatsRow(local, mc) } : mc;
+      }),
+      ...ownRows.filter((r) => !listed.has(r.id)),
+    ];
     res.json(overview);
   } catch (err) {
     console.warn('[Meta API Notice]:', err.message);
     res.json({
       mode: 'live',
       notice: err.message,
-      summary: {
-        spend: 0,
-        impressions: 0,
-        clicks: 0,
-        ctr: 0,
-        cpc: 0,
-        leads: 0,
-        costPerLead: 0,
-      },
-      campaigns: customer.campaigns || [],
+      summary: summarizeCampaignRows(ownRows),
+      campaigns: ownRows,
     });
   }
 });
@@ -2064,9 +2124,10 @@ app.get('/api/customers/:id/performance', async (req, res) => {
     console.warn('[Performance Insights Notice]:', err.message);
   }
 
+  if (rememberCampaignStats(customer, insights)) writeDb(db);
   const rows = campaigns.map((c) => {
-    const ins = insights[c.metaCampaignId] || {};
-    const spend = Number(ins.spend ?? c.spend ?? 0);
+    const ins = c.metaCampaignId ? campaignStatsRow(c, insights[c.metaCampaignId]) : { ...c, status: null };
+    const spend = Number(ins.spend || 0);
     const placed = Number(c.orders || 0);
     const delivered = Number(c.deliveredOrders || 0);
     const maxCpa = Number(c.maxCostPerOrderGhs || 0);
@@ -2074,7 +2135,7 @@ app.get('/api/customers/:id/performance', async (req, res) => {
       id: c.id,
       name: c.name,
       status: c.status,
-      metaStatus: ins.status || null,
+      metaStatus: c.metaCampaignId ? ins.status || null : null,
       optimizationMode: c.optimizationMode || 'traffic',
       variants: Array.isArray(c.metaAdIds) ? c.metaAdIds.length : (c.metaAdId ? 1 : 0),
       spend,
@@ -2293,10 +2354,7 @@ async function runAutoRules() {
       const camp = (current.campaigns || []).find((c) => c.id === liveCamp.id);
       const ins = insights[liveCamp.metaCampaignId];
       if (!camp || !ins || camp.status !== 'ACTIVE') continue;
-      camp.spend = ins.spend;
-      camp.impressions = ins.impressions;
-      camp.clicks = ins.clicks;
-      changed = true;
+      if (rememberCampaignStats(current, { [liveCamp.metaCampaignId]: ins })) changed = true;
       if (!Array.isArray(camp.autoActions)) camp.autoActions = [];
 
       // 1. Creative rule
