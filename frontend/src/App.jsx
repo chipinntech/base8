@@ -11,7 +11,6 @@ import {
   RefreshCw,
   SlidersHorizontal,
   Store,
-  TrendingUp,
   X,
 } from 'lucide-react';
 import { apiFetch } from './api';
@@ -25,7 +24,6 @@ import LandingPage from './components/LandingPage';
 import LoginPage from './components/LoginPage';
 import Base8Logo from './components/Base8Logo';
 import CampaignsView from './components/CampaignsView';
-import GrowthView from './components/GrowthView';
 import VerificationModal from './components/VerificationModal';
 import DashboardSkeleton from './components/DashboardSkeleton';
 
@@ -226,7 +224,6 @@ function MainApp() {
     const navItems = [
       { id: 'owner', label: 'Dashboard', icon: LayoutDashboard, badge: null },
       { id: 'campaigns', label: 'Campaigns', icon: Megaphone, badge: 'Meta' },
-      { id: 'growth', label: 'Growth', icon: TrendingUp, badge: 'New' },
       { id: 'storefront', label: 'Webpage & Store', icon: Store, badge: 'Live' },
       { id: 'meta', label: 'Meta API & Pixel', icon: Radio, badge: null },
       { id: 'settings', label: 'Settings', icon: SlidersHorizontal, badge: null },
@@ -545,13 +542,6 @@ function MainApp() {
                 metaData={metaData}
                 onCustomerUpdated={handleCustomerUpdated}
                 onNavigate={setActiveTab}
-              />
-            )}
-
-            {activeTab === 'growth' && (
-              <GrowthView
-                customer={activeCustomer}
-                onCustomerUpdated={handleCustomerUpdated}
               />
             )}
 

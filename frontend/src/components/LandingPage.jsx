@@ -49,7 +49,7 @@ const FAQS = [
   },
   {
     q: 'What if my ads are not working?',
-    a: 'The Growth tab shows what each delivered order really costs you compared with what you can afford. Base 8 switches off weak ad images and pauses a campaign that costs more than your break-even. Often the fix is the offer itself (price, photos, delivery promise); our Growth Partner plan helps with that.',
+    a: 'When you launch, Base 8 works out the most you can afford to pay per order. It switches off weak ad images and pauses a campaign that costs more than your break-even, and sends you an SMS. Often the fix is the offer itself (price, photos, delivery promise); our Growth Partner plan helps with that.',
   },
 ];
 
@@ -68,7 +68,7 @@ const STEPS = [
   },
   {
     title: 'Mark delivered, spend smarter',
-    body: 'Each delivered order teaches Meta who your buyers are. The Growth tab shows your real cost per paid order.',
+    body: 'Each delivered order teaches Meta who your buyers are, so your ads keep finding people who actually pay.',
   },
 ];
 
@@ -83,7 +83,7 @@ const PLANS = [
       'Free mobile store with WhatsApp, MoMo and pay-on-delivery orders',
       'Launch Meta ads from your wallet, starting with small budgets',
       '10% Base 8 service margin on ad budget, the rest goes to Meta',
-      'Cost per delivered order, profit calculator and budget protection',
+      'Profit calculator and automatic budget protection',
       'Order follow-up and customer broadcast SMS at ₵0.05 each',
       'Unspent budget refunded to your wallet when you delete a campaign',
     ],
@@ -272,7 +272,7 @@ export default function LandingPage({ isLoggedIn, onNavigate }) {
                     <div className="text-xs text-slate-400 mt-1">2,222 link clicks</div>
                   </div>
                   <div className="bg-[#171D24] border border-white/10 rounded-2xl p-4">
-                    <div className="text-[11px] font-mono uppercase tracking-wider text-slate-400">Cost per delivered order</div>
+                    <div className="text-[11px] font-mono uppercase tracking-wider text-slate-400">Cost per order</div>
                     <div className="text-2xl font-black text-[#84CC16] mt-1">₵43.82</div>
                     <div className="text-xs text-slate-400 mt-1">Break-even: ₵90.00 · Profitable</div>
                   </div>
@@ -459,7 +459,7 @@ export default function LandingPage({ isLoggedIn, onNavigate }) {
                 </p>
               </div>
               <div className="mt-6 pt-4 border-t border-slate-100 text-xs font-mono text-emerald-800 font-bold">
-                ✓ Real cost per delivered order
+                ✓ SMS alert if a campaign is paused
               </div>
             </div>
           </div>
