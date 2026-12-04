@@ -186,6 +186,17 @@ export default function CampaignsView({ customer, metaData, onCustomerUpdated, o
   const [editBudget, setEditBudget] = useState('');
   const [editDuration, setEditDuration] = useState('');
   const [savingEdit, setSavingEdit] = useState(false);
+  // Growth engine options
+  const [sellingPrice, setSellingPrice] = useState(String(customer?.funnel?.priceGhs || ''));
+  const [productCost, setProductCost] = useState(String(customer?.growthSettings?.productCostGhs || ''));
+  const [deliveryCost, setDeliveryCost] = useState(String(customer?.growthSettings?.deliveryCostGhs || ''));
+  const [extraCreatives, setExtraCreatives] = useState([]); // [{ mediaUrl, adHeadline }]
+  const [retargetVisitors, setRetargetVisitors] = useState(false);
+  const [advantageAudience, setAdvantageAudience] = useState(false);
+  const breakEvenCpa = Math.max(
+    0,
+    Number(sellingPrice || 0) - Number(productCost || 0) - Number(deliveryCost || 0)
+  );
 
   if (!customer) return null;
 
@@ -280,8 +291,29 @@ export default function CampaignsView({ customer, metaData, onCustomerUpdated, o
     setInterests('Campus students, streetwear, sneakers');
     setBudget('500');
     setDurationDays('7');
+    setExtraCreatives([]);
+    setRetargetVisitors(false);
+    setAdvantageAudience(false);
     setStep(1);
     setShowCreate(false);
+  }
+
+  async function handleExtraCreativeFile(e) {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !file.type.startsWith('image/') || extraCreatives.length >= 2) return;
+    try {
+      const result = await compressImage(file, { maxWidth: 1200, maxHeight: 1200, quality: 0.82 });
+      setExtraCreatives((prev) => [...prev, { mediaUrl: result.dataUrl, adHeadline: '' }].slice(0, 2));
+    } catch {
+      const reader = new FileReader();
+      reader.onload = () => {
+        if (typeof reader.result === 'string') {
+          setExtraCreatives((prev) => [...prev, { mediaUrl: reader.result, adHeadline: '' }].slice(0, 2));
+        }
+      };
+      reader.readAsDataURL(file);
+    }
   }
 
   async function handleFileChange(e) {
@@ -381,6 +413,17 @@ export default function CampaignsView({ customer, metaData, onCustomerUpdated, o
           adHeadline,
           adPrimaryText,
           callToAction,
+          creatives: extraCreatives.map((c) => ({
+            mediaUrl: c.mediaUrl,
+            adHeadline: c.adHeadline || adHeadline,
+            adPrimaryText,
+          })),
+          retargetVisitors,
+          advantageAudience,
+          sellingPriceGhs: Number(sellingPrice || 0),
+          productCostGhs: Number(productCost || 0),
+          deliveryCostGhs: Number(deliveryCost || 0),
+          maxCostPerOrderGhs: breakEvenCpa > 0 ? breakEvenCpa : 0,
         }),
       });
       onCustomerUpdated(res.customer);
@@ -1790,6 +1833,97 @@ export default function CampaignsView({ customer, metaData, onCustomerUpdated, o
                         {Math.round(Number(budget || 0) * 1.2).toLocaleString()} – {Math.round(Number(budget || 0) * 2.2).toLocaleString()} clicks
                       </span>
                     </div>
+                  </div>
+
+                  {/* Profit guard: break-even cost per order drives the auto-pause rule */}
+                  <div className="p-4 rounded-2xl bg-white border border-slate-200 space-y-3">
+                    <div>
+                      <p className="text-xs font-bold text-slate-900">Profit guard</p>
+                      <p className="text-[11px] text-slate-500">
+                        Base 8 pauses the ad if each order starts costing more than it earns you.
+                      </p>
+                    </div>
+                    <div className="grid grid-cols-3 gap-2">
+                      {[
+                        ['Selling price', sellingPrice, setSellingPrice],
+                        ['Product cost', productCost, setProductCost],
+                        ['Delivery you pay', deliveryCost, setDeliveryCost],
+                      ].map(([label, value, setter]) => (
+                        <label key={label} className="block">
+                          <span className="block text-[10px] font-semibold text-slate-600 mb-1">{label} (₵)</span>
+                          <input
+                            type="number"
+                            min="0"
+                            step="0.01"
+                            value={value}
+                            onChange={(e) => setter(e.target.value)}
+                            className="w-full text-sm px-2.5 py-2 rounded-xl border border-slate-200 focus:outline-none focus:border-emerald-600 font-mono"
+                          />
+                        </label>
+                      ))}
+                    </div>
+                    <div className="flex items-center justify-between text-xs p-2.5 rounded-xl bg-slate-50">
+                      <span className="text-slate-700">Most you can pay in ads per order (break-even):</span>
+                      <span className="font-mono font-bold text-slate-900">
+                        {breakEvenCpa > 0 ? formatGhs(breakEvenCpa) : 'Enter your prices'}
+                      </span>
+                    </div>
+                  </div>
+
+                  {/* Creative testing + audience options */}
+                  <div className="p-4 rounded-2xl bg-white border border-slate-200 space-y-3">
+                    <div>
+                      <p className="text-xs font-bold text-slate-900">Test more ad images (optional)</p>
+                      <p className="text-[11px] text-slate-500">
+                        Add up to 2 more images. Meta spends more on the winner, and Base 8 switches off weak ones.
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap gap-2">
+                      {extraCreatives.map((c, i) => (
+                        <div key={i} className="relative w-20 h-20 rounded-xl overflow-hidden border border-slate-200">
+                          <img src={c.mediaUrl} alt={`Ad variant ${String.fromCharCode(66 + i)}`} className="w-full h-full object-cover" />
+                          <span className="absolute top-1 left-1 text-[9px] font-bold bg-black/60 text-white px-1.5 rounded">
+                            {String.fromCharCode(66 + i)}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => setExtraCreatives((prev) => prev.filter((_, j) => j !== i))}
+                            className="absolute top-1 right-1 bg-white/90 rounded-full p-0.5 cursor-pointer"
+                            aria-label="Remove image"
+                          >
+                            <X className="w-3 h-3" />
+                          </button>
+                        </div>
+                      ))}
+                      {extraCreatives.length < 2 && (
+                        <label className="w-20 h-20 rounded-xl border-2 border-dashed border-slate-300 flex items-center justify-center text-[10px] font-semibold text-slate-500 cursor-pointer hover:bg-slate-50 text-center px-1">
+                          + Add image
+                          <input type="file" accept="image/*" className="hidden" onChange={handleExtraCreativeFile} />
+                        </label>
+                      )}
+                    </div>
+                    <label className="flex items-start gap-2 text-xs text-slate-700 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={retargetVisitors}
+                        onChange={(e) => setRetargetVisitors(e.target.checked)}
+                        className="mt-0.5"
+                      />
+                      <span>
+                        <strong>Retarget store visitors</strong>: show this ad only to people who visited your store in the last 14 days. Usually the cheapest sales. Needs a store pixel.
+                      </span>
+                    </label>
+                    <label className="flex items-start gap-2 text-xs text-slate-700 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={advantageAudience}
+                        onChange={(e) => setAdvantageAudience(e.target.checked)}
+                        className="mt-0.5"
+                      />
+                      <span>
+                        <strong>Let Meta find similar buyers (Advantage+ audience)</strong>: your location stays fixed; Meta may go beyond your age and gender choices. Best once you have delivered orders.
+                      </span>
+                    </label>
                   </div>
                 </div>
               )}

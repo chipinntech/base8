@@ -1,7 +1,23 @@
 import express from 'express';
 import cors from 'cors';
 import { initDb, readDb, writeDb, saveDb } from './store.js';
-import { getMetaOverview, sendMetaConversionEvent, pushCampaignToMeta, updateMetaCampaignStatus, deleteMetaCampaign, getMetaCampaignSpendGhs, resolveMetaTargeting } from './metaClient.js';
+import {
+  getMetaOverview,
+  sendMetaConversionEvent,
+  pushCampaignToMeta,
+  updateMetaCampaignStatus,
+  deleteMetaCampaign,
+  getMetaCampaignSpendGhs,
+  resolveMetaTargeting,
+  resolvePixelId,
+  hasDedicatedPixel,
+  ensureMerchantPixel,
+  chooseOptimizationMode,
+  createRetargetingAudience,
+  getCampaignInsightsByIds,
+  getAdSetAdInsights,
+  setMetaObjectStatus,
+} from './metaClient.js';
 import {
   hashPassword,
   verifyPassword,
@@ -48,8 +64,17 @@ app.use(express.json({ limit: '10mb' }));
 
 function sanitizeCustomer(c) {
   const { metaAccessToken, ...rest } = c;
+  // Buyer IPs, browser ids and click ids stay on the server
+  const funnel = rest.funnel && Array.isArray(rest.funnel.ordersList)
+    ? { ...rest.funnel, ordersList: rest.funnel.ordersList.map((o) => {
+      if (!o || typeof o !== 'object') return o;
+      const { attribution, ...safe } = o;
+      return safe;
+    }) }
+    : rest.funnel;
   return {
     ...rest,
+    funnel,
     walletBalance: Number(c.walletBalance ?? 0),
     ordersCount: Number(c.ordersCount ?? 0),
     totalSalesGhs: Number(c.totalSalesGhs ?? 0),
@@ -64,6 +89,184 @@ function slugify(text) {
     .replace(/[^a-z0-9]+/g, '-')
     .replace(/(^-|-$)/g, '')
     .slice(0, 40);
+}
+
+// ============================================================================
+// GROWTH ENGINE HELPERS (delivered-sale signals, attribution, stats, SMS billing)
+// ============================================================================
+const DELIVERED_STATUS = 'Delivered & Paid';
+const OPEN_ORDER_STATUSES = new Set(['Confirmed (WhatsApp)', 'Pending Confirmation']);
+// Fields only the server writes. The dashboard saves the whole orders list, so these are always
+// carried over from the stored copy and can never be erased by a stale browser tab.
+const SERVER_ORDER_FIELDS = ['attribution', 'campaignId', 'deliveredAt', 'purchaseEventSentAt', 'followUpSentAt'];
+const SMS_PRICE_GHS = Number(process.env.SMS_PRICE_GHS ?? 0.05);
+
+function isDelivered(order) {
+  return String(order?.status || '') === DELIVERED_STATUS || String(order?.orderStatus || '') === 'delivered';
+}
+
+/**
+ * Merge the orders list a browser sent with the stored one:
+ * - server-only tracking fields always come from the stored order;
+ * - stored orders missing from the browser's copy (placed after the page loaded) are kept.
+ */
+function mergeOrdersLists(storedList, incomingList) {
+  const stored = Array.isArray(storedList) ? storedList : [];
+  if (!Array.isArray(incomingList)) return stored;
+  const storedById = new Map(stored.map((o) => [o?.id, o]));
+  const incomingIds = new Set();
+  const merged = incomingList.map((o) => {
+    if (!o || typeof o !== 'object') return o;
+    incomingIds.add(o.id);
+    const prev = storedById.get(o.id);
+    if (!prev) return o;
+    const keep = {};
+    SERVER_ORDER_FIELDS.forEach((f) => {
+      if (prev[f] !== undefined) keep[f] = prev[f];
+    });
+    return { ...prev, ...o, ...keep };
+  });
+  const missing = stored.filter((o) => o && !incomingIds.has(o.id));
+  return [...missing, ...merged].sort(
+    (a, b) => new Date(b?.createdAt || 0).getTime() - new Date(a?.createdAt || 0).getTime()
+  );
+}
+
+/** Orders placed and delivered in the last `days` days (drives the objective ladder). */
+function computeOrderStats(customer, days = 7) {
+  const since = Date.now() - days * 86400000;
+  const orders = Array.isArray(customer?.funnel?.ordersList) ? customer.funnel.ordersList : [];
+  let placed7d = 0;
+  let delivered7d = 0;
+  let placedAll = 0;
+  let deliveredAll = 0;
+  let cancelledAll = 0;
+  for (const o of orders) {
+    placedAll += 1;
+    if (isDelivered(o)) deliveredAll += 1;
+    if (String(o?.status || '') === 'Cancelled') cancelledAll += 1;
+    if (new Date(o?.createdAt || 0).getTime() >= since) placed7d += 1;
+    const deliveredTs = new Date(o?.deliveredAt || 0).getTime();
+    if (isDelivered(o) && deliveredTs >= since) delivered7d += 1;
+  }
+  const decided = deliveredAll + cancelledAll;
+  return {
+    placed7d,
+    delivered7d,
+    placedAll,
+    deliveredAll,
+    cancelledAll,
+    // Share of decided orders that were delivered; null until there is enough history
+    deliveryRate: decided >= 5 ? Number((deliveredAll / decided).toFixed(3)) : null,
+  };
+}
+
+/**
+ * For every order that just became "Delivered & Paid": stamp it, credit its campaign and send a
+ * Purchase event to Meta (once). Placed orders were already sent as Lead events.
+ */
+function processNewlyDeliveredOrders(customer) {
+  const orders = Array.isArray(customer?.funnel?.ordersList) ? customer.funnel.ordersList : [];
+  const fresh = [];
+  for (const o of orders) {
+    if (!o || !isDelivered(o) || o.purchaseEventSentAt) continue;
+    const now = new Date().toISOString();
+    o.deliveredAt = o.deliveredAt || now;
+    o.purchaseEventSentAt = now;
+    fresh.push(o);
+
+    if (o.campaignId && Array.isArray(customer.campaigns)) {
+      const camp = customer.campaigns.find((c) => c.id === o.campaignId);
+      if (camp) {
+        camp.deliveredOrders = Number(camp.deliveredOrders || 0) + 1;
+        camp.deliveredSalesGhs = Number((Number(camp.deliveredSalesGhs || 0) + Number(o.amountGhs || 0)).toFixed(2));
+      }
+    }
+  }
+
+  for (const o of fresh) {
+    const a = o.attribution || {};
+    const items = Array.isArray(o.items) ? o.items : [];
+    sendMetaConversionEvent(customer, {
+      eventName: 'Purchase',
+      eventId: `${o.id}_purchase`,
+      valueGhs: Number(o.amountGhs || 0),
+      customerPhone: o.customerPhone,
+      customerName: o.customerName,
+      externalId: o.customerPhone ? normalizeGhanaPhone(o.customerPhone) : undefined,
+      fbc: a.fbc,
+      fbp: a.fbp,
+      sourceUrl: a.sourceUrl,
+      clientIp: a.ip,
+      userAgent: a.userAgent,
+      contentIds: items.map((i) => i?.product_id).filter(Boolean),
+      numItems: o.totalPieces,
+    }).catch((err) => console.error('[CAPI Purchase Error]:', err?.message || err));
+  }
+  return fresh.length;
+}
+
+/** Charge SMS from the merchant's wallet. Returns false if the balance is too low. */
+function chargeSmsFromWallet(customer, count, description) {
+  const cost = Number((SMS_PRICE_GHS * count).toFixed(2));
+  if (cost <= 0) return true;
+  const bal = Number(customer.walletBalance || 0);
+  if (bal < cost) return false;
+  customer.walletBalance = Number((bal - cost).toFixed(2));
+  if (!Array.isArray(customer.walletTransactions)) customer.walletTransactions = [];
+  customer.walletTransactions.unshift({
+    id: `tx-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    type: 'debit',
+    amount: cost,
+    description,
+    createdAt: new Date().toISOString(),
+  });
+  return true;
+}
+
+/**
+ * Resolve who is calling from the Bearer token (Base 8 signed token or Supabase session) and check
+ * they own the store. Outside production, calls without a token are allowed for local testing.
+ */
+async function requireStoreOwner(req, customer) {
+  const authHeader = String(req.headers.authorization || '');
+  const raw = authHeader.startsWith('Bearer ') ? authHeader.slice(7) : authHeader;
+  if (!raw) return process.env.NODE_ENV !== 'production';
+
+  let uid = '';
+  let email = '';
+  const verified = verifySignedToken(raw);
+  if (verified) {
+    uid = verified.uid || '';
+    email = verified.email || '';
+  } else {
+    try {
+      const { supabaseAdmin, isSupabaseConfigured } = await import('./supabase.js');
+      if (isSupabaseConfigured && supabaseAdmin) {
+        const { data } = await supabaseAdmin.auth.getUser(raw);
+        uid = data?.user?.id || '';
+        email = data?.user?.email || '';
+      }
+    } catch {
+      // fall through to denial
+    }
+  }
+  if (!uid && !email) return false;
+  return (
+    (uid && (customer.userId === uid || customer.id === `cust-${uid}`)) ||
+    (email && String(customer.userEmail || '').toLowerCase() === String(email).toLowerCase())
+  );
+}
+
+function getGrowthSettings(customer) {
+  const g = customer?.growthSettings || {};
+  return {
+    autoFollowUp: Boolean(g.autoFollowUp),
+    followUpDelayMinutes: Math.min(24 * 60, Math.max(15, Number(g.followUpDelayMinutes || 60))),
+    autoRules: g.autoRules !== false,
+    productCostGhs: Number(g.productCostGhs || 0),
+    deliveryCostGhs: Number(g.deliveryCostGhs || 0),
+  };
 }
 
 app.get('/api/health', (_req, res) => {
@@ -549,6 +752,7 @@ app.patch('/api/customers/:id', async (req, res) => {
         funnel: {
           ...current.funnel,
           ...body.funnel,
+          ordersList: mergeOrdersLists(current.funnel?.ordersList, body.funnel.ordersList),
           priceGhs:
             body.funnel.priceGhs !== undefined
               ? Number(body.funnel.priceGhs)
@@ -559,6 +763,7 @@ app.patch('/api/customers/:id', async (req, res) => {
   };
 
   db.customers[idx] = updated;
+  processNewlyDeliveredOrders(updated);
   await saveDb(db);
   res.json(sanitizeCustomer(updated));
 });
@@ -1049,10 +1254,27 @@ app.post('/api/customers/:id/campaigns', async (req, res) => {
     adHeadline,
     adPrimaryText,
     callToAction,
+    creatives,
+    advantageAudience,
+    retargetVisitors,
+    maxCostPerOrderGhs,
+    sellingPriceGhs,
+    productCostGhs,
+    deliveryCostGhs,
   } = req.body || {};
   if (!name || !String(name).trim()) {
     return res.status(400).json({ error: 'Campaign name is required.' });
   }
+
+  // Up to 3 ad variants: variant A is the main media/text, B and C are extra images or texts
+  const extraVariants = (Array.isArray(creatives) ? creatives : [])
+    .filter((v) => v && typeof v === 'object' && (v.mediaUrl || v.adHeadline || v.adPrimaryText))
+    .slice(0, 2)
+    .map((v) => ({
+      mediaUrl: String(v.mediaUrl || '').trim(),
+      adHeadline: String(v.adHeadline || '').trim(),
+      adPrimaryText: String(v.adPrimaryText || '').trim(),
+    }));
 
   // Payment Gate: Pre-Funded Ad Wallet Balance must cover campaign budget
   const customer = db.customers[idx];
@@ -1101,6 +1323,21 @@ app.post('/api/customers/:id/campaigns', async (req, res) => {
       interests: String(interests || 'Campus students, fashion, deals'),
     },
     goal: String(goal || 'WhatsApp Orders'),
+    creatives: extraVariants.length > 0
+      ? [
+        { mediaUrl: String(mediaUrl || '').trim(), adHeadline: String(adHeadline || '').trim(), adPrimaryText: String(adPrimaryText || '').trim() },
+        ...extraVariants,
+      ]
+      : [],
+    advantageAudience: Boolean(advantageAudience),
+    // Profit numbers: break-even cost per order = selling price - product cost - delivery cost
+    sellingPriceGhs: Number(sellingPriceGhs || 0) || null,
+    productCostGhs: Number(productCostGhs || 0) || null,
+    deliveryCostGhs: Number(deliveryCostGhs || 0) || null,
+    maxCostPerOrderGhs: Number(maxCostPerOrderGhs || 0) > 0 ? Number(Number(maxCostPerOrderGhs).toFixed(2)) : null,
+    deliveredOrders: 0,
+    deliveredSalesGhs: 0,
+    autoActions: [],
     spend: 0,
     impressions: 0,
     reach: 0,
@@ -1119,10 +1356,48 @@ app.post('/api/customers/:id/campaigns', async (req, res) => {
   newCampaign.targetingSummary = resolvedTargeting.summary;
   newCampaign.targetingNotice = resolvedTargeting.notice;
 
+  // Give the store its own pixel (when enabled) so Meta learns from this store's buyers only
+  if (!db.customers[idx].useCustomMeta && !db.customers[idx].base8PixelId) {
+    const createdPixel = await ensureMerchantPixel(db.customers[idx]);
+    if (createdPixel) db.customers[idx].base8PixelId = createdPixel;
+  }
+
+  // Optimisation ladder: traffic -> orders placed -> delivered sales, based on this store's data.
+  // Conversion modes need a pixel that carries only this store's events.
+  const orderStats = computeOrderStats(db.customers[idx]);
+  const dedicatedPixel = hasDedicatedPixel(db.customers[idx]);
+  const optimization = chooseOptimizationMode(orderStats, {
+    pixelReady: dedicatedPixel,
+    whatsappOnly: newCampaign.channel.includes('WhatsApp Status Only'),
+  });
+  newCampaign.optimization = { ...optimization, pixelId: resolvePixelId(db.customers[idx]) };
+
+  // Retargeting: show this campaign only to people who visited the store in the last 14 days
+  if (retargetVisitors) {
+    if (dedicatedPixel) {
+      const aud = await createRetargetingAudience(db.customers[idx], {
+        pixelId: resolvePixelId(db.customers[idx]),
+        slug: db.customers[idx].funnel?.slug,
+      });
+      if (aud.ok) {
+        newCampaign.retargetAudienceId = aud.audienceId;
+        newCampaign.targetingSummary = `Store visitors (last 14 days) · ${newCampaign.targetingSummary}`;
+      } else {
+        newCampaign.targetingNotice = [newCampaign.targetingNotice, `Retargeting skipped: ${aud.notice}`].filter(Boolean).join(' ');
+      }
+    } else {
+      newCampaign.targetingNotice = [newCampaign.targetingNotice, 'Retargeting needs a store pixel, so this campaign targets new people.'].filter(Boolean).join(' ');
+    }
+  }
+
   // Attempt live push to Meta Ads API if merchant credentials exist
   const metaResult = await pushCampaignToMeta(db.customers[idx], newCampaign);
   newCampaign.metaSyncStatus = metaResult.status;
   newCampaign.metaCampaignId = metaResult.metaCampaignId || null;
+  newCampaign.metaAdSetId = metaResult.metaAdSetId || null;
+  newCampaign.metaAdIds = Array.isArray(metaResult.metaAdIds) ? metaResult.metaAdIds : [];
+  newCampaign.optimizationMode = metaResult.optimizationMode || optimization.mode;
+  newCampaign.advantageAudience = Boolean(metaResult.advantageAudience ?? newCampaign.advantageAudience);
   newCampaign.metaNotice = metaResult.notice || '';
 
   db.customers[idx].campaigns.unshift(newCampaign);
@@ -1289,6 +1564,7 @@ app.patch('/api/customers/:id/orders/:orderId', (req, res) => {
   if (oIdx === -1) return res.status(404).json({ error: 'Order not found' });
   const { status } = req.body || {};
   if (status) orders[oIdx].status = String(status);
+  processNewlyDeliveredOrders(db.customers[idx]);
   writeDb(db);
   res.json({ order: orders[oIdx], customer: sanitizeCustomer(db.customers[idx]) });
 });
@@ -1393,7 +1669,11 @@ app.get('/api/customers/:id/meta', async (req, res) => {
       const ownedMetaIds = new Set(
         (customer.campaigns || []).map((c) => c.metaCampaignId).filter(Boolean)
       );
-      const scopedCampaigns = (overview.campaigns || []).filter((mc) => ownedMetaIds.has(mc.id));
+      // Fetch this store's campaigns by id: the shared account list is capped and mixes all stores
+      const byId = await getCampaignInsightsByIds(customer, [...ownedMetaIds]);
+      const scopedCampaigns = Object.keys(byId).length > 0
+        ? Object.values(byId)
+        : (overview.campaigns || []).filter((mc) => ownedMetaIds.has(mc.id));
       const spend = Number(scopedCampaigns.reduce((s, c) => s + Number(c.spend || 0), 0).toFixed(2));
       const impressions = scopedCampaigns.reduce((s, c) => s + Number(c.impressions || 0), 0);
       const clicks = scopedCampaigns.reduce((s, c) => s + Number(c.clicks || 0), 0);
@@ -1521,8 +1801,12 @@ app.get('/api/funnels/:slug', (req, res) => {
     businessName: customer.name,
     city: customer.city,
     whatsappNumber: customer.whatsappNumber,
-    metaPixelId: customer.metaPixelId,
-    funnel: customer.funnel,
+    // Browser pixel only when it carries this store's events alone (feeds retargeting audiences)
+    metaPixelId: hasDedicatedPixel(customer) ? resolvePixelId(customer) : customer.metaPixelId,
+    funnel: (() => {
+      const { ordersList, ...publicFunnel } = customer.funnel || {};
+      return publicFunnel;
+    })(),
   });
 });
 
@@ -1571,7 +1855,16 @@ app.post('/api/funnels/:slug/order', (req, res) => {
     items,
     ref,
     orderMode,
+    attribution,
   } = req.body || {};
+
+  // Which ad brought this buyer: b8c is added to every Base 8 ad link, fbc/fbp come from Meta
+  const attr = attribution && typeof attribution === 'object' ? attribution : {};
+  const cleanId = (v, max = 200) => String(v || '').trim().slice(0, max);
+  const campaignId = cleanId(attr.b8c, 60);
+  const attributedCampaign = campaignId
+    ? (db.customers[idx].campaigns || []).find((c) => c.id === campaignId)
+    : null;
 
   // Compute total order amount from items list if provided
   let amount = 0;
@@ -1625,8 +1918,21 @@ app.post('/api/funnels/:slug/order', (req, res) => {
     orderStatus: 'pending',
     paymentStatus: 'unpaid',
     status: 'Confirmed (WhatsApp)',
+    campaignId: attributedCampaign ? attributedCampaign.id : undefined,
+    attribution: {
+      fbc: cleanId(attr.fbc) || undefined,
+      fbp: cleanId(attr.fbp) || undefined,
+      sourceUrl: cleanId(attr.landingUrl, 500) || `${req.headers.origin || ''}/f/${req.params.slug}`,
+      ip: String(req.headers['x-forwarded-for'] || req.ip || '').split(',')[0].trim() || undefined,
+      userAgent: cleanId(req.headers['user-agent'], 400) || undefined,
+    },
     createdAt: new Date().toISOString(),
   };
+  if (attributedCampaign) {
+    newOrder.source = `Meta ad: ${attributedCampaign.name}`;
+    attributedCampaign.orders = Number(attributedCampaign.orders || 0) + 1;
+    attributedCampaign.salesGhs = Number((Number(attributedCampaign.salesGhs || 0) + amount).toFixed(2));
+  }
 
   db.customers[idx].funnel.ordersList.unshift(newOrder);
   writeDb(db);
@@ -1646,21 +1952,28 @@ app.post('/api/funnels/:slug/order', (req, res) => {
     });
   }
 
-  // Dispatch background server-side conversion to Meta CAPI (non-blocking)
+  // A placed order is a Lead. The Purchase event is sent only when the seller marks it
+  // "Delivered & Paid", so Meta learns from buyers who really pay, not from fake orders.
   sendMetaConversionEvent(db.customers[idx], {
-    eventName: orderMode === 'express_offer' ? 'Lead' : 'Purchase',
+    eventName: 'Lead',
     eventId: newOrder.id,
     valueGhs: amount,
     customerPhone,
     customerName,
-    sourceUrl: `${req.headers.origin || ''}/f/${req.params.slug}`,
-    clientIp: req.ip || req.headers['x-forwarded-for'],
-    userAgent: req.headers['user-agent'],
+    externalId: customerPhone ? normalizeGhanaPhone(customerPhone) : undefined,
+    fbc: newOrder.attribution.fbc,
+    fbp: newOrder.attribution.fbp,
+    sourceUrl: newOrder.attribution.sourceUrl,
+    clientIp: newOrder.attribution.ip,
+    userAgent: newOrder.attribution.userAgent,
+    contentIds: Array.isArray(items) ? items.map((i) => i?.product_id).filter(Boolean) : undefined,
+    numItems: newOrder.totalPieces,
   }).catch((err) => {
     console.error('[CAPI Error]:', err?.message || err);
   });
 
-  res.json({ ok: true, order: newOrder, leadsCount: db.customers[idx].funnel.leadsCount });
+  const { attribution: _hidden, ...publicOrder } = newOrder;
+  res.json({ ok: true, order: publicOrder, leadsCount: db.customers[idx].funnel.leadsCount });
 });
 
 // Track Order by Code for Boutique Storefront
@@ -1720,6 +2033,331 @@ app.get('/go/:slug', (req, res) => {
   }
   return res.redirect(302, CLIENT_ORIGIN);
 });
+
+// ============================================================================
+// GROWTH ENGINE: performance, settings, broadcasts, follow-ups, auto-rules
+// ============================================================================
+
+function campaignVerdict(spend, placed, delivered, maxCpa) {
+  if (!maxCpa) return { key: 'no_target', label: 'Set your profit numbers to judge this campaign' };
+  if (spend < maxCpa) return { key: 'learning', label: 'Learning: too early to judge' };
+  const perDelivered = delivered > 0 ? spend / delivered : null;
+  const perPlaced = placed > 0 ? spend / placed : null;
+  if (perDelivered !== null && perDelivered <= maxCpa) return { key: 'profitable', label: 'Profitable' };
+  if (perDelivered === null && perPlaced !== null && perPlaced <= maxCpa) {
+    return { key: 'promising', label: 'Promising: waiting for deliveries' };
+  }
+  return { key: 'losing', label: 'Costing more than each order earns' };
+}
+
+app.get('/api/customers/:id/performance', async (req, res) => {
+  const db = readDb();
+  const customer = db.customers.find((c) => c.id === req.params.id);
+  if (!customer) return res.status(404).json({ error: 'Customer not found' });
+
+  const stats = computeOrderStats(customer);
+  const campaigns = Array.isArray(customer.campaigns) ? customer.campaigns : [];
+  let insights = {};
+  try {
+    insights = await getCampaignInsightsByIds(customer, campaigns.map((c) => c.metaCampaignId));
+  } catch (err) {
+    console.warn('[Performance Insights Notice]:', err.message);
+  }
+
+  const rows = campaigns.map((c) => {
+    const ins = insights[c.metaCampaignId] || {};
+    const spend = Number(ins.spend ?? c.spend ?? 0);
+    const placed = Number(c.orders || 0);
+    const delivered = Number(c.deliveredOrders || 0);
+    const maxCpa = Number(c.maxCostPerOrderGhs || 0);
+    return {
+      id: c.id,
+      name: c.name,
+      status: c.status,
+      metaStatus: ins.status || null,
+      optimizationMode: c.optimizationMode || 'traffic',
+      variants: Array.isArray(c.metaAdIds) ? c.metaAdIds.length : (c.metaAdId ? 1 : 0),
+      spend,
+      impressions: Number(ins.impressions || 0),
+      clicks: Number(ins.clicks || 0),
+      placedOrders: placed,
+      deliveredOrders: delivered,
+      deliveredSalesGhs: Number(c.deliveredSalesGhs || 0),
+      costPerOrder: placed > 0 ? Number((spend / placed).toFixed(2)) : null,
+      costPerDeliveredOrder: delivered > 0 ? Number((spend / delivered).toFixed(2)) : null,
+      maxCostPerOrderGhs: maxCpa || null,
+      verdict: campaignVerdict(spend, placed, delivered, maxCpa),
+      autoActions: (c.autoActions || []).slice(0, 5),
+    };
+  });
+
+  const totalSpend = rows.reduce((s, r) => s + r.spend, 0);
+  const adDelivered = rows.reduce((s, r) => s + r.deliveredOrders, 0);
+  const adPlaced = rows.reduce((s, r) => s + r.placedOrders, 0);
+  const adDeliveredSales = rows.reduce((s, r) => s + r.deliveredSalesGhs, 0);
+  const pixelId = resolvePixelId(customer);
+
+  res.json({
+    stats,
+    totals: {
+      spend: Number(totalSpend.toFixed(2)),
+      placedOrders: adPlaced,
+      deliveredOrders: adDelivered,
+      deliveredSalesGhs: Number(adDeliveredSales.toFixed(2)),
+      costPerOrder: adPlaced > 0 ? Number((totalSpend / adPlaced).toFixed(2)) : null,
+      costPerDeliveredOrder: adDelivered > 0 ? Number((totalSpend / adDelivered).toFixed(2)) : null,
+      roasDelivered: totalSpend > 0 ? Number((adDeliveredSales / totalSpend).toFixed(2)) : null,
+    },
+    campaigns: rows,
+    nextOptimization: chooseOptimizationMode(stats, { pixelReady: Boolean(pixelId) }),
+    pixel: { configured: Boolean(pixelId), dedicated: hasDedicatedPixel(customer) },
+    growthSettings: getGrowthSettings(customer),
+    smsPriceGhs: SMS_PRICE_GHS,
+  });
+});
+
+app.patch('/api/customers/:id/growth-settings', async (req, res) => {
+  const db = readDb();
+  const idx = db.customers.findIndex((c) => c.id === req.params.id);
+  if (idx === -1) return res.status(404).json({ error: 'Customer not found' });
+  if (!(await requireStoreOwner(req, db.customers[idx]))) {
+    return res.status(403).json({ error: 'Sign in as the store owner to change these settings.' });
+  }
+  const body = req.body || {};
+  const current = db.customers[idx].growthSettings || {};
+  const next = { ...current };
+  if (body.autoFollowUp !== undefined) next.autoFollowUp = Boolean(body.autoFollowUp);
+  if (body.followUpDelayMinutes !== undefined) next.followUpDelayMinutes = Number(body.followUpDelayMinutes) || 60;
+  if (body.autoRules !== undefined) next.autoRules = Boolean(body.autoRules);
+  if (body.productCostGhs !== undefined) next.productCostGhs = Math.max(0, Number(body.productCostGhs) || 0);
+  if (body.deliveryCostGhs !== undefined) next.deliveryCostGhs = Math.max(0, Number(body.deliveryCostGhs) || 0);
+  db.customers[idx].growthSettings = next;
+  await saveDb(db);
+  res.json({ growthSettings: getGrowthSettings(db.customers[idx]), customer: sanitizeCustomer(db.customers[idx]) });
+});
+
+function getBroadcastRecipients(customer, audience) {
+  const orders = Array.isArray(customer?.funnel?.ordersList) ? customer.funnel.ordersList : [];
+  const phones = new Set();
+  for (const o of orders) {
+    if (!o?.customerPhone) continue;
+    if (String(o.status || '') === 'Cancelled') continue;
+    if (audience === 'delivered' && !isDelivered(o)) continue;
+    const p = normalizeGhanaPhone(o.customerPhone);
+    if (p.length === 12 && p.startsWith('233')) phones.add(p);
+  }
+  return [...phones];
+}
+
+const BROADCAST_COOLDOWN_MS = 24 * 60 * 60 * 1000;
+const BROADCAST_MAX_RECIPIENTS = 1000;
+
+app.get('/api/customers/:id/broadcast/audience', (req, res) => {
+  const db = readDb();
+  const customer = db.customers.find((c) => c.id === req.params.id);
+  if (!customer) return res.status(404).json({ error: 'Customer not found' });
+  const last = (customer.broadcasts || [])[0];
+  const nextAllowedAt = last ? new Date(new Date(last.sentAt).getTime() + BROADCAST_COOLDOWN_MS).toISOString() : null;
+  res.json({
+    delivered: getBroadcastRecipients(customer, 'delivered').length,
+    all: getBroadcastRecipients(customer, 'all').length,
+    smsPriceGhs: SMS_PRICE_GHS,
+    walletBalance: Number(customer.walletBalance || 0),
+    lastBroadcast: last || null,
+    nextAllowedAt: nextAllowedAt && new Date(nextAllowedAt).getTime() > Date.now() ? nextAllowedAt : null,
+  });
+});
+
+app.post('/api/customers/:id/broadcast', async (req, res) => {
+  const db = readDb();
+  const idx = db.customers.findIndex((c) => c.id === req.params.id);
+  if (idx === -1) return res.status(404).json({ error: 'Customer not found' });
+  const customer = db.customers[idx];
+  if (!(await requireStoreOwner(req, customer))) {
+    return res.status(403).json({ error: 'Sign in as the store owner to send a broadcast.' });
+  }
+
+  const audience = req.body?.audience === 'all' ? 'all' : 'delivered';
+  const message = String(req.body?.message || '').trim();
+  if (message.length < 10 || message.length > 300) {
+    return res.status(400).json({ error: 'Write a message between 10 and 300 characters.' });
+  }
+  const last = (customer.broadcasts || [])[0];
+  if (last && Date.now() - new Date(last.sentAt).getTime() < BROADCAST_COOLDOWN_MS) {
+    return res.status(429).json({ error: 'You can send one broadcast every 24 hours, so customers are not spammed.' });
+  }
+
+  const recipients = getBroadcastRecipients(customer, audience).slice(0, BROADCAST_MAX_RECIPIENTS);
+  if (recipients.length === 0) {
+    return res.status(400).json({ error: 'No past customers to message yet.' });
+  }
+  const storeName = String(customer.funnel?.storeName || customer.name || 'Your store').trim();
+  const fullText = `${storeName}: ${message}`;
+  if (!chargeSmsFromWallet(customer, recipients.length, `SMS broadcast to ${recipients.length} past customers`)) {
+    return res.status(400).json({
+      error: `Broadcast costs GH₵ ${(SMS_PRICE_GHS * recipients.length).toFixed(2)} (${recipients.length} SMS). Top up your wallet first.`,
+      code: 'INSUFFICIENT_FUNDS',
+    });
+  }
+
+  const record = {
+    id: `bc-${Date.now()}`,
+    audience,
+    message,
+    recipients: recipients.length,
+    costGhs: Number((SMS_PRICE_GHS * recipients.length).toFixed(2)),
+    sentAt: new Date().toISOString(),
+  };
+  if (!Array.isArray(customer.broadcasts)) customer.broadcasts = [];
+  customer.broadcasts.unshift(record);
+  customer.broadcasts = customer.broadcasts.slice(0, 50);
+  await saveDb(db);
+
+  // Send in small batches in the background so the request returns quickly
+  (async () => {
+    for (let i = 0; i < recipients.length; i += 10) {
+      await Promise.all(
+        recipients.slice(i, i + 10).map((p) =>
+          sendGhanaSms(p, fullText).catch((err) => console.warn('[Broadcast SMS Notice]:', err?.message || err))
+        )
+      );
+    }
+  })();
+
+  res.json({ ok: true, broadcast: record, customer: sanitizeCustomer(customer) });
+});
+
+/**
+ * Abandoned-order follow-up: when a buyer placed an order but the seller has not confirmed it after
+ * the chosen delay, text the buyer once with the seller's WhatsApp link. Only 08:00–20:00 Ghana time.
+ */
+async function runOrderFollowUps() {
+  const hourGh = new Date().getUTCHours(); // Ghana is UTC+0
+  if (hourGh < 8 || hourGh >= 20) return;
+  const db = readDb();
+  let changed = false;
+  for (const customer of db.customers) {
+    const settings = getGrowthSettings(customer);
+    if (!settings.autoFollowUp) continue;
+    const orders = Array.isArray(customer?.funnel?.ordersList) ? customer.funnel.ordersList : [];
+    const sellerWa = normalizeGhanaPhone(customer.whatsappNumber || '');
+    const storeName = String(customer.funnel?.storeName || customer.name || 'The store').trim();
+    for (const o of orders) {
+      if (!o || o.followUpSentAt || !o.customerPhone) continue;
+      if (!OPEN_ORDER_STATUSES.has(String(o.status || ''))) continue;
+      if (o.orderStatus && o.orderStatus !== 'pending') continue;
+      const ageMin = (Date.now() - new Date(o.createdAt || 0).getTime()) / 60000;
+      if (ageMin < settings.followUpDelayMinutes || ageMin > 48 * 60) continue;
+      const buyer = normalizeGhanaPhone(o.customerPhone);
+      if (!(buyer.length === 12 && buyer.startsWith('233'))) continue;
+      if (!chargeSmsFromWallet(customer, 1, `Order follow-up SMS (${o.orderCode || o.id})`)) break;
+
+      const first = String(o.customerName || '').trim().split(/\s+/)[0] || 'there';
+      const text = `Hi ${first}, ${storeName} has your order ${o.orderCode || ''} (GHS ${Number(o.amountGhs || 0)}). Confirm delivery on WhatsApp: https://wa.me/${sellerWa}`;
+      o.followUpSentAt = new Date().toISOString();
+      changed = true;
+      sendGhanaSms(buyer, text).catch((err) => console.warn('[Follow-up SMS Notice]:', err?.message || err));
+    }
+  }
+  if (changed) await saveDb(db);
+}
+
+/**
+ * Auto-rules, run hourly for campaigns live on Meta:
+ * 1. Weak creatives: when every ad has at least 1,500 impressions, pause ads whose click-through
+ *    rate is under half of the best ad's (at least one ad always keeps running).
+ * 2. Budget guard (needs the merchant's break-even cost per order): after 48 hours, pause a
+ *    campaign that spent 2.5x the break-even with no orders, or whose cost per order is above
+ *    1.5x the break-even after spending 3x it. The merchant gets an SMS; unspent budget stays
+ *    refundable.
+ */
+async function runAutoRules() {
+  const db = readDb();
+  let changed = false;
+  for (const customer of db.customers) {
+    if (!getGrowthSettings(customer).autoRules) continue;
+    const live = (customer.campaigns || []).filter((c) => c.status === 'ACTIVE' && c.metaCampaignId);
+    if (live.length === 0) continue;
+
+    let insights = {};
+    try {
+      insights = await getCampaignInsightsByIds(customer, live.map((c) => c.metaCampaignId));
+    } catch {
+      continue;
+    }
+
+    // The store object may have been replaced by a save while we waited on Meta: use the live copy
+    const current = readDb().customers.find((c) => c.id === customer.id);
+    if (!current) continue;
+    for (const liveCamp of live) {
+      const camp = (current.campaigns || []).find((c) => c.id === liveCamp.id);
+      const ins = insights[liveCamp.metaCampaignId];
+      if (!camp || !ins || camp.status !== 'ACTIVE') continue;
+      camp.spend = ins.spend;
+      camp.impressions = ins.impressions;
+      camp.clicks = ins.clicks;
+      changed = true;
+      if (!Array.isArray(camp.autoActions)) camp.autoActions = [];
+
+      // 1. Creative rule
+      if (camp.metaAdSetId && Array.isArray(camp.metaAdIds) && camp.metaAdIds.length > 1) {
+        const ads = await getAdSetAdInsights(current, camp.metaAdSetId);
+        const activeAds = ads.filter((a) => a.status === 'ACTIVE');
+        if (activeAds.length > 1 && activeAds.every((a) => a.impressions >= 1500)) {
+          const best = Math.max(...activeAds.map((a) => a.ctr));
+          const losers = activeAds
+            .filter((a) => best > 0 && a.ctr < best * 0.5)
+            .slice(0, activeAds.length - 1);
+          for (const ad of losers) {
+            const r = await setMetaObjectStatus(current, ad.id, 'PAUSED');
+            if (r.synced) {
+              camp.autoActions.unshift({
+                at: new Date().toISOString(),
+                action: 'paused_ad',
+                detail: `Paused "${ad.name}": ${ad.ctr.toFixed(2)}% click rate vs ${best.toFixed(2)}% for the best ad.`,
+              });
+            }
+          }
+        }
+      }
+
+      // 2. Budget guard
+      const maxCpa = Number(camp.maxCostPerOrderGhs || 0);
+      const hoursLive = (Date.now() - new Date(camp.createdAt || 0).getTime()) / 3600000;
+      if (maxCpa > 0 && hoursLive >= 48) {
+        const placed = Number(camp.orders || 0);
+        const spend = Number(ins.spend || 0);
+        let reason = '';
+        if (placed === 0 && spend >= maxCpa * 2.5) {
+          reason = `spent GH₵ ${spend.toFixed(2)} with no orders (break-even is GH₵ ${maxCpa.toFixed(2)} per order)`;
+        } else if (placed > 0 && spend >= maxCpa * 3 && spend / placed > maxCpa * 1.5) {
+          reason = `cost per order is GH₵ ${(spend / placed).toFixed(2)}, above your break-even of GH₵ ${maxCpa.toFixed(2)}`;
+        }
+        if (reason) {
+          const r = await setMetaObjectStatus(current, camp.metaCampaignId, 'PAUSED');
+          if (r.synced) {
+            camp.status = 'PAUSED';
+            camp.autoActions.unshift({ at: new Date().toISOString(), action: 'paused_campaign', detail: `Auto-paused: ${reason}.` });
+            const seller = normalizeGhanaPhone(current.whatsappNumber || current.phone || '');
+            if (seller) {
+              sendGhanaSms(
+                seller,
+                `Base8 paused your ad "${camp.name}" to protect your money: ${reason}. Try a new image or offer, then resume it in your dashboard.`
+              ).catch(() => {});
+            }
+          }
+        }
+      }
+      camp.autoActions = camp.autoActions.slice(0, 20);
+    }
+  }
+  if (changed) await saveDb(db);
+}
+
+if (String(process.env.DISABLE_GROWTH_JOBS || '').toLowerCase() !== 'true') {
+  setInterval(() => runOrderFollowUps().catch((e) => console.warn('[Follow-up Job]:', e.message)), 15 * 60 * 1000);
+  setInterval(() => runAutoRules().catch((e) => console.warn('[Auto-rules Job]:', e.message)), 60 * 60 * 1000);
+}
 
 // ============================================================================
 // SUPABASE KEEP-ALIVE HEARTBEAT (Prevents 7-day inactivity pause)

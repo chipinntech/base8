@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+
 const GRAPH_VERSION = 'v22.0';
 const GRAPH_BASE = `https://graph.facebook.com/${GRAPH_VERSION}`;
 
@@ -247,66 +249,143 @@ export async function getMetaOverview(customer) {
   };
 }
 
+function getActIdForCustomer(customer) {
+  return normalizeAdAccountId(
+    customer?.useCustomMeta && customer?.metaAdAccountId
+      ? customer.metaAdAccountId
+      : (process.env.META_AD_ACCOUNT_ID || customer?.metaAdAccountId)
+  );
+}
+
+/**
+ * The pixel (dataset) that receives this merchant's events and that conversion ad sets optimise for.
+ * Order: the merchant's own pixel (custom Meta) -> the pixel Base 8 created for this merchant -> the shared pixel.
+ */
+export function resolvePixelId(customer) {
+  return String(
+    customer?.useCustomMeta && customer?.metaPixelId
+      ? customer.metaPixelId
+      : (customer?.base8PixelId || process.env.META_PIXEL_ID || customer?.metaPixelId || '')
+  ).trim();
+}
+
+/** True when the pixel only carries this merchant's events (so Meta learns from their buyers alone). */
+export function hasDedicatedPixel(customer) {
+  return Boolean(
+    (customer?.useCustomMeta && customer?.metaPixelId) || customer?.base8PixelId
+  );
+}
+
+/**
+ * Creates a dedicated pixel for a merchant on the Base 8 ad account so one store's buyers are never
+ * mixed with another store's. Opt-in with META_PER_MERCHANT_PIXELS=true. Returns the pixel id or ''.
+ */
+export async function ensureMerchantPixel(customer) {
+  if (customer?.useCustomMeta) return String(customer.metaPixelId || '').trim();
+  if (customer?.base8PixelId) return customer.base8PixelId;
+  if (String(process.env.META_PER_MERCHANT_PIXELS || '').toLowerCase() !== 'true') return '';
+
+  const actId = getActIdForCustomer(customer);
+  const token = getMetaTokenForCustomer(customer);
+  if (!actId || !token) return '';
+  try {
+    const res = await fetch(`${GRAPH_BASE}/${actId}/adspixels?access_token=${encodeURIComponent(token)}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: `Base8 - ${String(customer.name || customer.id).slice(0, 60)}` }),
+    });
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok || json.error || !json.id) {
+      console.warn('[Meta Pixel Create Notice]:', json?.error?.message || res.status);
+      return '';
+    }
+    return String(json.id);
+  } catch (err) {
+    console.warn('[Meta Pixel Create Notice]:', err.message);
+    return '';
+  }
+}
+
+/** Meta wants phone numbers as digits with country code: 024xxxxxxx -> 23324xxxxxxx */
+function normalizePhoneForMeta(raw) {
+  let digits = String(raw || '').replace(/\D/g, '');
+  if (!digits) return '';
+  if (digits.length === 10 && digits.startsWith('0')) digits = `233${digits.slice(1)}`;
+  if (digits.length === 9) digits = `233${digits}`;
+  return digits;
+}
+
+function sha256(str) {
+  if (!str) return undefined;
+  return createHash('sha256').update(String(str).trim().toLowerCase()).digest('hex');
+}
+
 /**
  * Sends a server-side event to Meta Conversions API (CAPI).
  * Deduplicates with the browser Pixel using `event_id`.
+ * Pass the click id (`fbc`) and browser id (`fbp`) whenever we have them: they are the strongest
+ * match keys, and better matching means Meta can find more buyers for less money.
  */
 export async function sendMetaConversionEvent(customer, {
   eventName = 'Purchase',
   eventId,
+  eventTime,
   valueGhs,
   customerPhone,
   customerName,
+  externalId,
+  fbc,
+  fbp,
   sourceUrl,
   clientIp,
   userAgent,
+  contentIds,
+  numItems,
 }) {
-  const pixelId = String(
-    customer?.useCustomMeta && customer?.metaPixelId
-      ? customer.metaPixelId
-      : (process.env.META_PIXEL_ID || customer?.metaPixelId || '')
-  ).trim();
-  const token = String(
-    customer?.useCustomMeta && customer?.metaAccessToken
-      ? customer.metaAccessToken
-      : (process.env.META_ACCESS_TOKEN || customer?.metaAccessToken || '')
-  ).trim();
+  const pixelId = resolvePixelId(customer);
+  const token = getMetaTokenForCustomer(customer);
 
   if (!pixelId || !token) {
     return { success: false, reason: 'Pixel ID or Access Token not configured' };
   }
 
-  // SHA-256 hashing helper for PII compliance
-  const hash = async (str) => {
-    if (!str) return undefined;
-    const { createHash } = await import('node:crypto');
-    return createHash('sha256').update(String(str).trim().toLowerCase()).digest('hex');
-  };
+  const nameParts = String(customerName || '').trim().split(/\s+/).filter(Boolean);
+  const phone = normalizePhoneForMeta(customerPhone);
 
-  const hashedPhone = await hash(customerPhone);
-  const hashedName = await hash(customerName);
+  const userData = {
+    ph: phone ? [sha256(phone)] : undefined,
+    fn: nameParts[0] ? [sha256(nameParts[0])] : undefined,
+    ln: nameParts.length > 1 ? [sha256(nameParts[nameParts.length - 1])] : undefined,
+    country: [sha256('gh')],
+    external_id: externalId ? [sha256(externalId)] : undefined,
+    fbc: fbc || undefined,
+    fbp: fbp || undefined,
+    client_ip_address: clientIp ? String(clientIp).split(',')[0].trim() : undefined,
+    client_user_agent: userAgent || undefined,
+  };
 
   const payload = {
     data: [
       {
         event_name: eventName,
-        event_time: Math.floor(Date.now() / 1000),
+        event_time: Math.floor((eventTime ? new Date(eventTime).getTime() : Date.now()) / 1000),
         event_id: eventId || `b8_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
         event_source_url: sourceUrl || undefined,
         action_source: 'website',
-        user_data: {
-          ph: hashedPhone ? [hashedPhone] : undefined,
-          fn: hashedName ? [hashedName] : undefined,
-          client_ip_address: clientIp || undefined,
-          client_user_agent: userAgent || undefined,
-        },
+        user_data: userData,
         custom_data: {
           currency: 'GHS',
           value: Number(valueGhs || 0),
+          content_ids: Array.isArray(contentIds) && contentIds.length > 0 ? contentIds.map(String) : undefined,
+          content_type: Array.isArray(contentIds) && contentIds.length > 0 ? 'product' : undefined,
+          num_items: numItems ? Number(numItems) : undefined,
         },
       },
     ],
   };
+  if (process.env.META_TEST_EVENT_CODE) {
+    payload.test_event_code = process.env.META_TEST_EVENT_CODE;
+  }
 
   const url = `${GRAPH_BASE}/${pixelId}/events?access_token=${encodeURIComponent(token)}`;
   const res = await fetch(url, {
@@ -315,7 +394,7 @@ export async function sendMetaConversionEvent(customer, {
     body: JSON.stringify(payload),
   });
 
-  const json = await res.json();
+  const json = await res.json().catch(() => ({}));
   return {
     success: res.ok && !json.error,
     eventsReceived: json.events_received || 0,
@@ -325,20 +404,113 @@ export async function sendMetaConversionEvent(customer, {
 }
 
 /**
- * Pushes a campaign and targeting ad set to the Meta Marketing API under the merchant's Ad Account.
- * Returns Meta IDs or a clear status indicating whether credentials are ready.
+ * Optimisation ladder. Meta learns from the events we send, so we only ask it to optimise for an
+ * event once the merchant produces enough of them:
+ *  - traffic: new stores with little data -> landing page views
+ *  - leads:   enough orders placed (Lead events) -> people likely to place an order
+ *  - sales:   enough delivered orders (Purchase events) -> people likely to actually pay
+ * Thresholds are per 7 days and can be tuned with env vars.
+ */
+export function chooseOptimizationMode(stats = {}, { pixelReady = true, whatsappOnly = false } = {}) {
+  const minSales = Number(process.env.SALES_MODE_MIN_PURCHASES_7D ?? 25);
+  const minLeads = Number(process.env.LEADS_MODE_MIN_LEADS_7D ?? 15);
+  const delivered = Number(stats.delivered7d || 0);
+  const placed = Number(stats.placed7d || 0);
+
+  if (!pixelReady || whatsappOnly) {
+    return {
+      mode: 'traffic',
+      reason: whatsappOnly
+        ? 'WhatsApp Status placements only support traffic optimisation.'
+        : 'No pixel connected yet, so Meta optimises for landing page views.',
+    };
+  }
+  if (delivered >= minSales) {
+    return { mode: 'sales', reason: `${delivered} delivered orders in the last 7 days: Meta now optimises for people who actually pay.` };
+  }
+  if (placed >= minLeads) {
+    return { mode: 'leads', reason: `${placed} orders placed in the last 7 days: Meta now optimises for people likely to order. Sales mode unlocks at ${minSales} delivered orders a week.` };
+  }
+  return {
+    mode: 'traffic',
+    reason: `Learning phase: ${placed}/${minLeads} orders this week. Meta optimises for landing page views until there are enough orders to learn from.`,
+  };
+}
+
+const MODE_SETTINGS = {
+  traffic: { objective: 'OUTCOME_TRAFFIC', optimizationGoal: 'LANDING_PAGE_VIEWS' },
+  leads: { objective: 'OUTCOME_LEADS', optimizationGoal: 'OFFSITE_CONVERSIONS', customEventType: 'LEAD' },
+  sales: { objective: 'OUTCOME_SALES', optimizationGoal: 'OFFSITE_CONVERSIONS', customEventType: 'PURCHASE' },
+};
+
+async function graphPost(path, token, body) {
+  const res = await fetch(`${GRAPH_BASE}/${path}?access_token=${encodeURIComponent(token)}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  const json = await res.json().catch(() => ({}));
+  return { ok: res.ok && !json.error, json, status: res.status };
+}
+
+function appendQueryParam(url, key, value) {
+  try {
+    const u = new URL(url);
+    u.searchParams.set(key, value);
+    return u.toString();
+  } catch {
+    return url;
+  }
+}
+
+/**
+ * Creates a website custom audience of people who visited this merchant's store in the last 14 days.
+ * Needs a pixel; Meta only delivers once the audience has enough matched people.
+ */
+export async function createRetargetingAudience(customer, { pixelId, slug, days = 14 }) {
+  const actId = getActIdForCustomer(customer);
+  const token = getMetaTokenForCustomer(customer);
+  if (!actId || !token || !pixelId) return { ok: false, notice: 'A pixel is needed for retargeting.' };
+
+  const urlFilter = slug
+    ? { operator: 'and', filters: [{ field: 'url', operator: 'i_contains', value: `/f/${slug}` }] }
+    : undefined;
+  const rule = {
+    inclusions: {
+      operator: 'or',
+      rules: [
+        {
+          event_sources: [{ id: pixelId, type: 'pixel' }],
+          retention_seconds: Math.round(days * 86400),
+          filter: urlFilter,
+        },
+      ],
+    },
+  };
+
+  const { ok, json } = await graphPost(`${actId}/customaudiences`, token, {
+    name: `Base8 visitors ${days}d - ${String(customer.name || customer.id).slice(0, 40)}`,
+    rule,
+    prefill: true,
+  });
+  if (!ok || !json.id) {
+    return { ok: false, notice: json?.error?.message || 'Could not create the visitors audience.' };
+  }
+  return { ok: true, audienceId: String(json.id) };
+}
+
+/**
+ * Pushes a campaign, ad set and ads to the Meta Marketing API under the merchant's Ad Account.
+ *
+ * - The objective follows `campaign.optimization.mode` (traffic / leads / sales); if Meta refuses a
+ *   conversion ad set, the campaign is rebuilt as traffic so the merchant is never left with nothing.
+ * - Every creative in `campaign.creatives` (up to 3) becomes its own ad in the same ad set, so Meta
+ *   spends more on the best one and the auto-pause rules can switch off the weak ones.
+ * - The destination link carries `b8c=<campaign id>` so orders can be credited to this campaign.
  */
 export async function pushCampaignToMeta(customer, campaign) {
-  const actId = normalizeAdAccountId(
-    customer?.useCustomMeta && customer?.metaAdAccountId
-      ? customer.metaAdAccountId
-      : (process.env.META_AD_ACCOUNT_ID || customer?.metaAdAccountId)
-  );
-  const token = String(
-    customer?.useCustomMeta && customer?.metaAccessToken
-      ? customer.metaAccessToken
-      : (process.env.META_ACCESS_TOKEN || customer?.metaAccessToken || '')
-  ).trim();
+  const actId = getActIdForCustomer(customer);
+  const token = getMetaTokenForCustomer(customer);
 
   if (!actId || !token) {
     return {
@@ -349,28 +521,7 @@ export async function pushCampaignToMeta(customer, campaign) {
   }
 
   try {
-    // 1. Create Campaign (ACTIVE immediately so funded merchants start delivering without manual approval)
-    const campaignPayload = {
-      name: campaign.name,
-      objective: 'OUTCOME_TRAFFIC',
-      status: 'ACTIVE',
-      special_ad_categories: ['NONE'],
-      is_adset_budget_sharing_enabled: false,
-    };
-
-    const campRes = await fetch(`${GRAPH_BASE}/${actId}/campaigns?access_token=${encodeURIComponent(token)}`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(campaignPayload),
-    });
-    const campJson = await campRes.json();
-    if (!campRes.ok || campJson.error) {
-      throw new Error(campJson?.error?.message || `Meta Campaign creation failed (${campRes.status})`);
-    }
-
-    const metaCampaignId = campJson.id;
-
-    // 2. Map Channel to Meta Placements
+    // 1. Map Channel to Meta Placements
     let publisherPlatforms = ['facebook', 'instagram'];
     let whatsappPositions = [];
 
@@ -383,13 +534,12 @@ export async function pushCampaignToMeta(customer, campaign) {
       whatsappPositions = ['status'];
     }
 
-    // 3. Create Ad Set with targeting (fetch live USD/GHS rate + buffer, send USD cents to Meta)
+    // 2. Budget: live USD/GHS rate + buffer, send USD cents to Meta
     const fx = await getBufferedGhsPerUsd();
     const dailyGhs = (Number(campaign.budget || 500) / Math.max(1, Number(campaign.durationDays || 7)));
     const dailyUsd = dailyGhs / fx.effectiveGhsPerUsd;
     const dailyBudgetCents = Math.max(100, Math.round(dailyUsd * 100)); // Minimum $1.00/day (100 cents)
 
-    // Parse ages
     let ageMin = 18;
     let ageMax = 26;
     if (campaign.audience?.ageRange) {
@@ -401,62 +551,108 @@ export async function pushCampaignToMeta(customer, campaign) {
     }
 
     const resolvedTargeting = resolveMetaTargeting(campaign);
-    const targetingObj = {
-      geo_locations: resolvedTargeting.geoLocations,
-      age_min: ageMin,
-      age_max: ageMax,
-      publisher_platforms: publisherPlatforms,
-      targeting_automation: { advantage_audience: 0 },
-    };
-    if (resolvedTargeting.genders) {
-      targetingObj.genders = resolvedTargeting.genders;
-    }
-    if (whatsappPositions.length > 0) {
-      targetingObj.whatsapp_positions = whatsappPositions;
-    }
-
-    // Optimize for LANDING_PAGE_VIEWS (eliminates accidental link-click bots) or LINK_CLICKS for WhatsApp-only
-    const optimizationGoal = publisherPlatforms.includes('whatsapp') ? 'LINK_CLICKS' : 'LANDING_PAGE_VIEWS';
-
-    const adSetPayload = {
-      name: `${campaign.name} - Ad Set`,
-      campaign_id: metaCampaignId,
-      daily_budget: dailyBudgetCents,
-      billing_event: 'IMPRESSIONS',
-      optimization_goal: optimizationGoal,
-      bid_strategy: 'LOWEST_COST_WITHOUT_CAP',
-      status: 'ACTIVE',
-      destination_type: 'WEBSITE',
-      targeting: targetingObj,
+    const buildTargeting = (useAdvantage) => {
+      const t = {
+        geo_locations: resolvedTargeting.geoLocations,
+        age_min: ageMin,
+        age_max: ageMax,
+        publisher_platforms: publisherPlatforms,
+        targeting_automation: { advantage_audience: useAdvantage ? 1 : 0 },
+      };
+      if (useAdvantage) {
+        // With Advantage+ audience, location stays a hard limit; Meta may go beyond the age/gender
+        // settings when it finds likely buyers. Meta requires age_max 65 and age_min <= 25 here.
+        t.age_min = Math.min(ageMin, 25);
+        t.age_max = 65;
+      }
+      if (resolvedTargeting.genders) t.genders = resolvedTargeting.genders;
+      if (whatsappPositions.length > 0) t.whatsapp_positions = whatsappPositions;
+      if (campaign.retargetAudienceId) t.custom_audiences = [{ id: campaign.retargetAudienceId }];
+      return t;
     };
 
-    let adSetRes = await fetch(`${GRAPH_BASE}/${actId}/adsets?access_token=${encodeURIComponent(token)}`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(adSetPayload),
-    });
-    let adSetJson = await adSetRes.json();
+    const requestedMode = MODE_SETTINGS[campaign.optimization?.mode] ? campaign.optimization.mode : 'traffic';
+    const pixelId = campaign.optimization?.pixelId || resolvePixelId(customer);
+    const modesToTry = requestedMode === 'traffic' ? ['traffic'] : [requestedMode, 'traffic'];
 
-    // Fallback to LINK_CLICKS if LANDING_PAGE_VIEWS is unsupported for a specific placement
-    if ((!adSetRes.ok || adSetJson.error) && optimizationGoal === 'LANDING_PAGE_VIEWS') {
-      console.warn('[Meta AdSet LPV Notice, retrying LINK_CLICKS]:', adSetJson?.error?.message || adSetRes.status);
-      adSetPayload.optimization_goal = 'LINK_CLICKS';
-      adSetRes = await fetch(`${GRAPH_BASE}/${actId}/adsets?access_token=${encodeURIComponent(token)}`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(adSetPayload),
+    let metaCampaignId = null;
+    let metaAdSetId = null;
+    let usedMode = null;
+    let usedAdvantage = false;
+    const notices = [];
+
+    for (const mode of modesToTry) {
+      const settings = MODE_SETTINGS[mode];
+      const camp = await graphPost(`${actId}/campaigns`, token, {
+        name: campaign.name,
+        objective: settings.objective,
+        status: 'ACTIVE',
+        special_ad_categories: ['NONE'],
+        is_adset_budget_sharing_enabled: false,
       });
-      adSetJson = await adSetRes.json();
+      if (!camp.ok) {
+        throw new Error(camp.json?.error?.message || `Meta Campaign creation failed (${camp.status})`);
+      }
+
+      const baseAdSet = {
+        name: `${campaign.name} - Ad Set`,
+        campaign_id: camp.json.id,
+        daily_budget: dailyBudgetCents,
+        billing_event: 'IMPRESSIONS',
+        optimization_goal: settings.optimizationGoal,
+        bid_strategy: 'LOWEST_COST_WITHOUT_CAP',
+        status: 'ACTIVE',
+        destination_type: 'WEBSITE',
+      };
+      if (settings.customEventType) {
+        baseAdSet.promoted_object = { pixel_id: pixelId, custom_event_type: settings.customEventType };
+      }
+      if (mode === 'traffic' && publisherPlatforms.includes('whatsapp')) {
+        baseAdSet.optimization_goal = 'LINK_CLICKS';
+      }
+
+      // Try with Advantage+ audience if requested, then without; for traffic also fall back to LINK_CLICKS
+      const attempts = [];
+      if (campaign.advantageAudience) attempts.push({ advantage: true, goal: baseAdSet.optimization_goal });
+      attempts.push({ advantage: false, goal: baseAdSet.optimization_goal });
+      if (mode === 'traffic' && baseAdSet.optimization_goal === 'LANDING_PAGE_VIEWS') {
+        attempts.push({ advantage: false, goal: 'LINK_CLICKS' });
+      }
+
+      let adSet = null;
+      for (const attempt of attempts) {
+        adSet = await graphPost(`${actId}/adsets`, token, {
+          ...baseAdSet,
+          optimization_goal: attempt.goal,
+          targeting: buildTargeting(attempt.advantage),
+        });
+        if (adSet.ok) {
+          usedAdvantage = attempt.advantage;
+          break;
+        }
+        console.warn(`[Meta AdSet Notice ${mode}/${attempt.goal}/adv=${attempt.advantage}]:`, adSet.json?.error?.message || adSet.status);
+        if (attempt.advantage) notices.push('Advantage+ audience was not accepted for this ad set, so it runs with your exact audience.');
+      }
+
+      if (adSet?.ok) {
+        metaCampaignId = camp.json.id;
+        metaAdSetId = adSet.json.id;
+        usedMode = mode;
+        break;
+      }
+
+      // Conversion ad set refused: remove the empty campaign and fall back to the next mode
+      await fetch(`${GRAPH_BASE}/${camp.json.id}?access_token=${encodeURIComponent(token)}`, { method: 'DELETE' }).catch(() => {});
+      notices.push(`Meta did not accept ${mode} optimisation (${adSet?.json?.error?.message || 'unknown error'}), so this campaign runs as traffic.`);
     }
 
-    if (!adSetRes.ok || adSetJson.error) {
-      console.warn('[Meta AdSet Warning]:', adSetJson?.error?.message || adSetRes.status);
+    if (!metaCampaignId) {
+      throw new Error(notices[notices.length - 1] || 'Meta Ad Set creation failed');
     }
-    const metaAdSetId = adSetJson.id || null;
 
-    // 4. Resolve Facebook Page ID and create Ad Creative + Active Ad
-    let metaCreativeId = null;
-    let metaAdId = null;
+    // 3. Resolve Facebook Page ID and create one creative + active ad per variant
+    const metaAdIds = [];
+    const metaCreativeIds = [];
     try {
       let pageId = (customer?.useBrandedPage && customer?.brandedPageId) || process.env.META_PAGE_ID || '';
       if (!pageId) {
@@ -471,100 +667,95 @@ export async function pushCampaignToMeta(customer, campaign) {
       }
 
       if (pageId && metaAdSetId) {
-        const destLink = campaign.destinationUrl && campaign.destinationUrl.startsWith('http')
+        const baseLink = campaign.destinationUrl && campaign.destinationUrl.startsWith('http')
           ? campaign.destinationUrl
           : `https://base8growth.vercel.app/f/${customer.funnel?.slug || 'store'}`;
+        const destLink = appendQueryParam(baseLink, 'b8c', campaign.id);
 
-        // Upload base64 flyer image to Meta /adimages if provided
-        let imageHash = null;
-        if (campaign.mediaUrl && campaign.mediaUrl.startsWith('data:image/')) {
-          const base64Bytes = campaign.mediaUrl.split(',')[1];
-          if (base64Bytes) {
-            const imgRes = await fetch(`${GRAPH_BASE}/${actId}/adimages?access_token=${encodeURIComponent(token)}`, {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ bytes: base64Bytes }),
-            });
-            const imgJson = await imgRes.json().catch(() => ({}));
-            const imagesObj = imgJson.images || {};
-            const firstKey = Object.keys(imagesObj)[0];
-            if (firstKey) imageHash = imagesObj[firstKey].hash;
+        const variants = (Array.isArray(campaign.creatives) && campaign.creatives.length > 0
+          ? campaign.creatives
+          : [{ mediaUrl: campaign.mediaUrl, adHeadline: campaign.adHeadline, adPrimaryText: campaign.adPrimaryText }]
+        ).slice(0, 3);
+
+        for (let v = 0; v < variants.length; v += 1) {
+          const variant = variants[v];
+          const label = variants.length > 1 ? ` ${String.fromCharCode(65 + v)}` : '';
+          const mediaUrl = variant.mediaUrl || campaign.mediaUrl || '';
+
+          let imageHash = null;
+          if (mediaUrl.startsWith('data:image/')) {
+            const base64Bytes = mediaUrl.split(',')[1];
+            if (base64Bytes) {
+              const img = await graphPost(`${actId}/adimages`, token, { bytes: base64Bytes });
+              const imagesObj = img.json.images || {};
+              const firstKey = Object.keys(imagesObj)[0];
+              if (firstKey) imageHash = imagesObj[firstKey].hash;
+            }
           }
-        }
 
-        const linkData = {
-          link: destLink,
-          message: campaign.adPrimaryText || campaign.name,
-          name: campaign.adHeadline || 'Pay on Delivery • Same-Day Campus Drop',
-          call_to_action: {
-            type: campaign.callToAction === 'ORDER_NOW' || campaign.callToAction === 'SEND_WHATSAPP_MESSAGE'
-              ? 'ORDER_NOW'
-              : campaign.callToAction === 'SHOP_NOW'
-                ? 'SHOP_NOW'
-                : 'LEARN_MORE',
-            value: {
-              link: destLink,
+          const linkData = {
+            link: destLink,
+            message: variant.adPrimaryText || campaign.adPrimaryText || campaign.name,
+            name: variant.adHeadline || campaign.adHeadline || 'Pay on Delivery • Same-Day Campus Drop',
+            call_to_action: {
+              type: campaign.callToAction === 'ORDER_NOW' || campaign.callToAction === 'SEND_WHATSAPP_MESSAGE'
+                ? 'ORDER_NOW'
+                : campaign.callToAction === 'SHOP_NOW'
+                  ? 'SHOP_NOW'
+                  : 'LEARN_MORE',
+              value: { link: destLink },
             },
-          },
-        };
-
-        if (imageHash) {
-          linkData.image_hash = imageHash;
-        } else if (campaign.mediaUrl && campaign.mediaUrl.startsWith('http')) {
-          linkData.picture = campaign.mediaUrl;
-        }
-
-        const creativePayload = {
-          name: `${campaign.name} - Creative`,
-          object_story_spec: {
-            page_id: pageId,
-            link_data: linkData,
-          },
-        };
-
-        const creativeRes = await fetch(`${GRAPH_BASE}/${actId}/adcreatives?access_token=${encodeURIComponent(token)}`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(creativePayload),
-        });
-        const creativeJson = await creativeRes.json();
-        if (!creativeRes.ok || creativeJson.error) {
-          console.warn('[Meta Creative Warning]:', creativeJson?.error?.user_msg || creativeJson?.error?.message || creativeRes.status);
-        }
-        metaCreativeId = creativeJson.id || null;
-
-        if (metaCreativeId) {
-          const adRes = await fetch(`${GRAPH_BASE}/${actId}/ads?access_token=${encodeURIComponent(token)}`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              name: `${campaign.name} - Ad`,
-              adset_id: metaAdSetId,
-              creative: { creative_id: metaCreativeId },
-              status: 'ACTIVE',
-            }),
-          });
-          const adJson = await adRes.json();
-          if (!adRes.ok || adJson.error) {
-            console.warn('[Meta Ad Warning]:', adJson?.error?.user_msg || adJson?.error?.message || adRes.status);
+          };
+          if (imageHash) {
+            linkData.image_hash = imageHash;
+          } else if (mediaUrl.startsWith('http')) {
+            linkData.picture = mediaUrl;
           }
-          metaAdId = adJson.id || null;
+
+          const creative = await graphPost(`${actId}/adcreatives`, token, {
+            name: `${campaign.name} - Creative${label}`,
+            object_story_spec: { page_id: pageId, link_data: linkData },
+          });
+          if (!creative.ok) {
+            console.warn('[Meta Creative Warning]:', creative.json?.error?.user_msg || creative.json?.error?.message || creative.status);
+            continue;
+          }
+          metaCreativeIds.push(creative.json.id);
+
+          const ad = await graphPost(`${actId}/ads`, token, {
+            name: `${campaign.name} - Ad${label}`,
+            adset_id: metaAdSetId,
+            creative: { creative_id: creative.json.id },
+            status: 'ACTIVE',
+          });
+          if (!ad.ok) {
+            console.warn('[Meta Ad Warning]:', ad.json?.error?.user_msg || ad.json?.error?.message || ad.status);
+            continue;
+          }
+          metaAdIds.push({ id: ad.json.id, variant: label.trim() || 'A' });
         }
       }
     } catch (e) {
       console.warn('[Meta Creative/Ad Notice]:', e.message);
     }
 
+    const modeLabel = { traffic: 'landing page views', leads: 'orders placed', sales: 'delivered sales' }[usedMode];
     return {
       synced: true,
       status: 'SYNCED_WITH_META',
       metaCampaignId,
       metaAdSetId,
-      metaCreativeId,
-      metaAdId,
-      notice: metaAdId
-        ? 'Campaign, Ad Set, and Active Ad launched directly to Meta Ads Manager.'
-        : 'Campaign and Ad Set created as ACTIVE in Meta Ads Manager (assign a Facebook Page to Base8 Engine to auto-publish Ads).',
+      metaCreativeId: metaCreativeIds[0] || null,
+      metaAdId: metaAdIds[0]?.id || null,
+      metaAdIds,
+      optimizationMode: usedMode,
+      advantageAudience: usedAdvantage,
+      notice: [
+        metaAdIds.length > 0
+          ? `Campaign live on Meta with ${metaAdIds.length} ad${metaAdIds.length > 1 ? 's' : ''}, optimising for ${modeLabel}.`
+          : 'Campaign and Ad Set created as ACTIVE in Meta Ads Manager (assign a Facebook Page to Base8 Engine to auto-publish Ads).',
+        ...notices,
+      ].join(' '),
     };
   } catch (err) {
     console.warn('[Meta API Push Warning]:', err.message);
@@ -573,6 +764,87 @@ export async function pushCampaignToMeta(customer, campaign) {
       status: 'LOCAL_SAVED',
       notice: `Saved locally. Meta API sync notice: ${err.message}`,
     };
+  }
+}
+
+/**
+ * Pause or resume any Meta object (campaign, ad set or ad).
+ */
+export async function setMetaObjectStatus(customer, objectId, status) {
+  const token = getMetaTokenForCustomer(customer);
+  if (!token || !objectId) return { synced: false };
+  const { ok, json } = await graphPost(objectId, token, { status: status === 'PAUSED' ? 'PAUSED' : 'ACTIVE' });
+  return { synced: ok, notice: ok ? '' : json?.error?.message };
+}
+
+/**
+ * Lifetime insights (spend in buffered GHS) for specific campaign ids, fetched by id so results are
+ * correct however many other campaigns share the ad account.
+ */
+export async function getCampaignInsightsByIds(customer, campaignIds = []) {
+  const token = getMetaTokenForCustomer(customer);
+  const ids = [...new Set(campaignIds.filter(Boolean))];
+  if (!token || ids.length === 0) return {};
+  const fx = await getBufferedGhsPerUsd();
+  const out = {};
+  for (let i = 0; i < ids.length; i += 40) {
+    const chunk = ids.slice(i, i + 40);
+    try {
+      const res = await fetch(
+        `${GRAPH_BASE}/?ids=${chunk.join(',')}&fields=id,name,status,effective_status,objective,insights.date_preset(maximum){spend,impressions,reach,clicks,ctr,cpc,cpm,actions}&access_token=${encodeURIComponent(token)}`
+      );
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok || json.error) continue;
+      for (const [id, c] of Object.entries(json)) {
+        const ci = c?.insights?.data?.[0] || {};
+        out[id] = {
+          id,
+          name: c.name,
+          status: c.effective_status || c.status,
+          objective: c.objective,
+          spend: Number((Number(ci.spend || 0) * fx.effectiveGhsPerUsd).toFixed(2)),
+          impressions: Number(ci.impressions || 0),
+          reach: Number(ci.reach || 0),
+          clicks: Number(ci.clicks || 0),
+          ctr: Number(ci.ctr || 0),
+          cpc: Number((Number(ci.cpc || 0) * fx.effectiveGhsPerUsd).toFixed(2)),
+          cpm: Number((Number(ci.cpm || 0) * fx.effectiveGhsPerUsd).toFixed(2)),
+          leads: extractActionCount(ci.actions, LEAD_ACTION_TYPES),
+        };
+      }
+    } catch (err) {
+      console.warn('[Meta Insights By Id Notice]:', err.message);
+    }
+  }
+  return out;
+}
+
+/**
+ * Lifetime per-ad insights for an ad set (used to switch off weak creatives).
+ */
+export async function getAdSetAdInsights(customer, adSetId) {
+  const token = getMetaTokenForCustomer(customer);
+  if (!token || !adSetId) return [];
+  try {
+    const res = await fetch(
+      `${GRAPH_BASE}/${adSetId}/ads?fields=id,name,effective_status,insights.date_preset(maximum){spend,impressions,clicks,ctr}&limit=10&access_token=${encodeURIComponent(token)}`
+    );
+    const json = await res.json().catch(() => ({}));
+    if (!res.ok || json.error) return [];
+    return (json.data || []).map((a) => {
+      const ai = a.insights?.data?.[0] || {};
+      return {
+        id: a.id,
+        name: a.name,
+        status: a.effective_status,
+        spendUsd: Number(ai.spend || 0),
+        impressions: Number(ai.impressions || 0),
+        clicks: Number(ai.clicks || 0),
+        ctr: Number(ai.ctr || 0),
+      };
+    });
+  } catch {
+    return [];
   }
 }
 
@@ -629,7 +901,7 @@ export async function getMetaCampaignSpendGhs(customer, metaCampaignId) {
       return { ok: false, spendUsd: 0, spendGhs: 0 };
     }
     const spendUsd = Number(json?.data?.[0]?.spend || 0);
-    const spendGhs = Number((spendUsd * fx.ghsPerUsd).toFixed(2));
+    const spendGhs = Number((spendUsd * fx.effectiveGhsPerUsd).toFixed(2));
     return { ok: true, spendUsd, spendGhs };
   } catch {
     return { ok: false, spendUsd: 0, spendGhs: 0 };

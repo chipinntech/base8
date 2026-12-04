@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { captureAttribution, getAttribution } from '../utils/attribution';
 import {
   ArrowLeft,
   ArrowRight,
@@ -113,6 +114,10 @@ export default function PublicFunnel({ slug, refCode }) {
       // storage quota fallback
     }
   }, [cart, slug]);
+
+  useEffect(() => {
+    captureAttribution(slug);
+  }, [slug]);
 
   useEffect(() => {
     setLoading(true);
@@ -969,8 +974,14 @@ function CheckoutModal({
           items,
           priceGhs: totalAmount,
           ref: refCode || '',
+          attribution: getAttribution(funnelSlug),
         }),
       });
+
+      // Same event id as the server-side event, so Meta counts this order once
+      if (window.fbq && res.order?.id) {
+        window.fbq('track', 'Lead', { value: totalAmount, currency: 'GHS' }, { eventID: res.order.id });
+      }
 
       setConfirmedOrder(res.order);
       onOrderPlaced();
@@ -1490,15 +1501,17 @@ function ExpressOfferFunnel({
               ]
             : undefined,
           ref: refCode || '',
+          attribution: getAttribution(slug),
         }),
       });
 
-      if (window.fbq) {
+      // Same event id as the server-side event, so Meta counts this order once
+      if (window.fbq && res.order?.id) {
         window.fbq('track', 'Lead', {
           content_name: displayName,
           value: totalPrice,
           currency: 'GHS',
-        });
+        }, { eventID: res.order.id });
       }
 
       setConfirmedOrder(res.order);
