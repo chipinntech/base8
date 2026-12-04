@@ -39,6 +39,30 @@ export async function getBufferedGhsPerUsd() {
 }
 
 /**
+ * Meta's smallest daily budget for ad sets billed on impressions is about US$1 a day.
+ * Returns that minimum in GHS (with the same FX buffer merchants pay), rounded up to 50 pesewas.
+ */
+export async function getBudgetRules() {
+  const fx = await getBufferedGhsPerUsd();
+  const minDailyUsd = Number(process.env.META_MIN_DAILY_USD || 1);
+  const minDailyGhs = Math.ceil(minDailyUsd * fx.effectiveGhsPerUsd * 1.02 * 2) / 2; // 2% safety, round up to 0.5
+  return { minDailyUsd, minDailyGhs, effectiveGhsPerUsd: fx.effectiveGhsPerUsd };
+}
+
+/**
+ * How many days a total budget can run while meeting Meta's daily minimum.
+ * Small budgets run for fewer days instead of needing more money.
+ */
+export function fitCampaignDuration(totalGhs, requestedDays, minDailyGhs) {
+  const total = Number(totalGhs || 0);
+  const wanted = Math.max(1, Math.round(Number(requestedDays || 7)));
+  const maxDays = Math.floor(total / minDailyGhs);
+  if (maxDays < 1) return { ok: false, days: 0, shortened: false };
+  const days = Math.min(wanted, maxDays);
+  return { ok: true, days, shortened: days < wanted };
+}
+
+/**
  * Normalizes an Ad Account ID to Meta's required `act_<id>` format.
  */
 function normalizeAdAccountId(adAccountId) {
@@ -534,11 +558,20 @@ export async function pushCampaignToMeta(customer, campaign) {
       whatsappPositions = ['status'];
     }
 
-    // 2. Budget: live USD/GHS rate + buffer, send USD cents to Meta
+    // 2. Budget: a LIFETIME budget with an end date, so Meta can never spend more than the merchant
+    //    paid and the ads stop on their own. Live USD/GHS rate + buffer; Meta receives USD cents.
     const fx = await getBufferedGhsPerUsd();
-    const dailyGhs = (Number(campaign.budget || 500) / Math.max(1, Number(campaign.durationDays || 7)));
-    const dailyUsd = dailyGhs / fx.effectiveGhsPerUsd;
-    const dailyBudgetCents = Math.max(100, Math.round(dailyUsd * 100)); // Minimum $1.00/day (100 cents)
+    const lifetimeBudgetCents = Math.floor((Number(campaign.budget || 500) / fx.effectiveGhsPerUsd) * 100);
+    const minDailyCents = Math.round(Number(process.env.META_MIN_DAILY_USD || 1) * 100);
+    const runDays = Math.max(1, Math.min(
+      Math.round(Number(campaign.durationDays || 7)),
+      Math.floor(lifetimeBudgetCents / minDailyCents)
+    ));
+    if (lifetimeBudgetCents < minDailyCents) {
+      throw new Error('Budget is below the Meta minimum of about US$1 for one day.');
+    }
+    const startTime = new Date();
+    const endTime = new Date(startTime.getTime() + runDays * 86400000);
 
     let ageMin = 18;
     let ageMax = 26;
@@ -597,7 +630,9 @@ export async function pushCampaignToMeta(customer, campaign) {
       const baseAdSet = {
         name: `${campaign.name} - Ad Set`,
         campaign_id: camp.json.id,
-        daily_budget: dailyBudgetCents,
+        lifetime_budget: lifetimeBudgetCents,
+        start_time: startTime.toISOString(),
+        end_time: endTime.toISOString(),
         billing_event: 'IMPRESSIONS',
         optimization_goal: settings.optimizationGoal,
         bid_strategy: 'LOWEST_COST_WITHOUT_CAP',
@@ -750,6 +785,8 @@ export async function pushCampaignToMeta(customer, campaign) {
       metaAdIds,
       optimizationMode: usedMode,
       advantageAudience: usedAdvantage,
+      runDays,
+      endsAt: endTime.toISOString(),
       notice: [
         metaAdIds.length > 0
           ? `Campaign live on Meta with ${metaAdIds.length} ad${metaAdIds.length > 1 ? 's' : ''}, optimising for ${modeLabel}.`

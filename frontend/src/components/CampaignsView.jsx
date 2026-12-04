@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   AlertCircle,
   ArrowLeft,
@@ -193,6 +193,15 @@ export default function CampaignsView({ customer, metaData, onCustomerUpdated, o
   const [extraCreatives, setExtraCreatives] = useState([]); // [{ mediaUrl, adHeadline }]
   const [retargetVisitors, setRetargetVisitors] = useState(false);
   const [advantageAudience, setAdvantageAudience] = useState(false);
+  const [minDailyGhs, setMinDailyGhs] = useState(17);
+  useEffect(() => {
+    if (!showCreate) return;
+    apiFetch('/api/meta/budget-rules')
+      .then((r) => {
+        if (Number(r?.minDailyGhs) > 0) setMinDailyGhs(Number(r.minDailyGhs));
+      })
+      .catch(() => {});
+  }, [showCreate]);
   const breakEvenCpa = Math.max(
     0,
     Number(sellingPrice || 0) - Number(productCost || 0) - Number(deliveryCost || 0)
@@ -227,8 +236,12 @@ export default function CampaignsView({ customer, metaData, onCustomerUpdated, o
   const selectedCampaign = mergedCampaigns.find((c) => c.id === selectedId) || null;
   const activeCount = mergedCampaigns.filter((c) => c.status === 'ACTIVE').length;
   const totalBudget = mergedCampaigns.reduce((s, c) => s + Number(c.budget || c.spend || 0), 0);
-  const dailyEstimate =
-    Number(durationDays || 1) > 0 ? Number(budget || 0) / Number(durationDays || 1) : 0;
+  // Meta needs about minDailyGhs a day, so small budgets run for fewer days
+  const requestedDays = Math.max(1, Math.round(Number(durationDays || 1)));
+  const maxRunDays = Math.floor(Number(budget || 0) / minDailyGhs);
+  const runDays = Math.max(0, Math.min(requestedDays, maxRunDays));
+  const budgetTooSmall = maxRunDays < 1;
+  const dailyEstimate = runDays > 0 ? Number(budget || 0) / runDays : 0;
 
   function getFinalDestination() {
     if (destinationType === 'whatsapp') {
@@ -1749,7 +1762,7 @@ export default function CampaignsView({ customer, metaData, onCustomerUpdated, o
                     </div>
 
                     <div className="flex gap-2 mb-2">
-                      {['250', '500', '1000', '2500'].map((preset) => (
+                      {['50', '100', '250', '500'].map((preset) => (
                         <button
                           key={preset}
                           type="button"
@@ -1770,7 +1783,7 @@ export default function CampaignsView({ customer, metaData, onCustomerUpdated, o
                       <input
                         type="number"
                         required
-                        min="50"
+                        min={Math.ceil(minDailyGhs)}
                         value={budget}
                         onChange={(e) => setBudget(e.target.value)}
                         className="w-full text-sm pl-10 pr-3.5 py-2.5 rounded-xl border border-slate-200 focus:outline-none focus:border-emerald-600 font-mono"
@@ -1811,6 +1824,22 @@ export default function CampaignsView({ customer, metaData, onCustomerUpdated, o
                         className="w-full text-sm pl-10 pr-3.5 py-2.5 rounded-xl border border-slate-200 focus:outline-none focus:border-emerald-600 font-mono"
                       />
                     </div>
+                  </div>
+
+                  <div
+                    className={`p-3 rounded-xl text-xs border ${
+                      budgetTooSmall
+                        ? 'bg-red-50 border-red-200 text-red-700'
+                        : runDays < requestedDays
+                        ? 'bg-amber-50 border-amber-200 text-amber-800'
+                        : 'bg-slate-50 border-slate-200 text-slate-700'
+                    }`}
+                  >
+                    {budgetTooSmall
+                      ? `Meta needs at least about ${formatGhs(minDailyGhs)} for one day. Increase your budget to launch.`
+                      : runDays < requestedDays
+                      ? `Your ${formatGhs(Number(budget || 0))} will run for ${runDays} day${runDays > 1 ? 's' : ''} instead of ${requestedDays}, because Meta needs about ${formatGhs(minDailyGhs)} a day. Short bursts work well: you can launch again any time.`
+                      : `Runs ${runDays} day${runDays > 1 ? 's' : ''}, then stops on its own. Meta can never spend more than ${formatGhs(Number(budget || 0))}.`}
                   </div>
 
                   {/* Calculated metrics estimate */}
@@ -1957,7 +1986,7 @@ export default function CampaignsView({ customer, metaData, onCustomerUpdated, o
                       </div>
                       <div>
                         <span className="text-slate-400 block">Pacing</span>
-                        <span className="font-mono font-bold text-slate-900">{durationDays} Days ({formatGhs(dailyEstimate)}/day)</span>
+                        <span className="font-mono font-bold text-slate-900">{runDays} Day{runDays === 1 ? '' : 's'} ({formatGhs(dailyEstimate)}/day)</span>
                       </div>
                     </div>
 
@@ -2165,7 +2194,7 @@ export default function CampaignsView({ customer, metaData, onCustomerUpdated, o
               {step < 4 ? (
                 <button
                   type="button"
-                  disabled={step === 1 && !name.trim()}
+                  disabled={(step === 1 && !name.trim()) || (step === 3 && budgetTooSmall)}
                   onClick={() => setStep(step + 1)}
                   className="inline-flex items-center gap-1.5 text-xs font-semibold px-5 py-2.5 rounded-full bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white transition-colors cursor-pointer shadow-xs"
                 >

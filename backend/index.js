@@ -17,6 +17,8 @@ import {
   getCampaignInsightsByIds,
   getAdSetAdInsights,
   setMetaObjectStatus,
+  getBudgetRules,
+  fitCampaignDuration,
 } from './metaClient.js';
 import {
   hashPassword,
@@ -1276,10 +1278,21 @@ app.post('/api/customers/:id/campaigns', async (req, res) => {
       adPrimaryText: String(v.adPrimaryText || '').trim(),
     }));
 
+  // Meta needs about US$1 a day. Small budgets are not rejected: they run for fewer days.
+  const campBudget = Number(budget || 500);
+  const budgetRules = await getBudgetRules();
+  const fit = fitCampaignDuration(campBudget, durationDays || 7, budgetRules.minDailyGhs);
+  if (!fit.ok) {
+    return res.status(400).json({
+      error: `The smallest campaign is GH₵ ${budgetRules.minDailyGhs.toFixed(2)}, which runs for 1 day. Meta does not accept less per day.`,
+      code: 'BUDGET_TOO_SMALL',
+      minDailyGhs: budgetRules.minDailyGhs,
+    });
+  }
+
   // Payment Gate: Pre-Funded Ad Wallet Balance must cover campaign budget
   const customer = db.customers[idx];
   const walletBal = Number(customer.walletBalance || 0);
-  const campBudget = Number(budget || 500);
   if (walletBal < campBudget) {
     return res.status(400).json({
       error: `Insufficient Ad Wallet Balance: Campaign budget is GH₵ ${campBudget.toFixed(2)}, but your wallet balance is GH₵ ${walletBal.toFixed(2)}. Please top up your wallet via Mobile Money first.`,
@@ -1314,8 +1327,9 @@ app.post('/api/customers/:id/campaigns', async (req, res) => {
     adHeadline: String(adHeadline || '').trim(),
     adPrimaryText: String(adPrimaryText || '').trim(),
     callToAction: String(callToAction || 'SEND_WHATSAPP_MESSAGE').trim(),
-    budget: Number(budget || 500),
-    durationDays: Number(durationDays || 7),
+    budget: campBudget,
+    durationDays: fit.days,
+    requestedDurationDays: Math.max(1, Math.round(Number(durationDays || 7))),
     location: String(location || 'Legon & East Legon'),
     audience: {
       ageRange: String(ageRange || '18–26'),
@@ -1398,7 +1412,14 @@ app.post('/api/customers/:id/campaigns', async (req, res) => {
   newCampaign.metaAdIds = Array.isArray(metaResult.metaAdIds) ? metaResult.metaAdIds : [];
   newCampaign.optimizationMode = metaResult.optimizationMode || optimization.mode;
   newCampaign.advantageAudience = Boolean(metaResult.advantageAudience ?? newCampaign.advantageAudience);
-  newCampaign.metaNotice = metaResult.notice || '';
+  if (metaResult.runDays) newCampaign.durationDays = metaResult.runDays;
+  newCampaign.endsAt = metaResult.endsAt || new Date(Date.now() + newCampaign.durationDays * 86400000).toISOString();
+  newCampaign.metaNotice = [
+    fit.shortened
+      ? `Your GH₵ ${campBudget.toFixed(2)} runs for ${newCampaign.durationDays} day${newCampaign.durationDays > 1 ? 's' : ''} (Meta needs about GH₵ ${budgetRules.minDailyGhs.toFixed(2)} a day).`
+      : '',
+    metaResult.notice || '',
+  ].filter(Boolean).join(' ');
 
   db.customers[idx].campaigns.unshift(newCampaign);
   await saveDb(db);
@@ -1644,6 +1665,14 @@ app.delete('/api/customers/:id/products/:productId', (req, res) => {
   }
   writeDb(db);
   res.json({ ok: true, customer: sanitizeCustomer(db.customers[idx]) });
+});
+
+app.get('/api/meta/budget-rules', async (_req, res) => {
+  try {
+    res.json(await getBudgetRules());
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
 });
 
 app.get('/api/meta/partner-info', (_req, res) => {
