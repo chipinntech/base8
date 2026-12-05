@@ -175,6 +175,8 @@ const LEAD_ACTION_TYPES = [
   'onsite_conversion.lead_grouped',
   'purchase',
 ];
+const LINK_CLICK_ACTION_TYPES = ['link_click'];
+const LANDING_PAGE_VIEW_ACTION_TYPES = ['landing_page_view', 'omni_landing_page_view'];
 
 /**
  * Fetches live Meta Marketing API insights & campaigns for a customer's Ad Account.
@@ -250,6 +252,8 @@ export async function getMetaOverview(customer) {
       impressions: Number(ci.impressions || 0),
       reach: Number(ci.reach || 0),
       clicks: Number(ci.clicks || 0),
+      linkClicks: extractActionCount(ci.actions, LINK_CLICK_ACTION_TYPES),
+      landingPageViews: extractActionCount(ci.actions, LANDING_PAGE_VIEW_ACTION_TYPES),
       ctr: Number(ci.ctr || 0),
       cpc: Number((Number(ci.cpc || 0) * fx.effectiveGhsPerUsd).toFixed(2)),
       cpm: Number((Number(ci.cpm || 0) * fx.effectiveGhsPerUsd).toFixed(2)),
@@ -843,6 +847,8 @@ export async function getCampaignInsightsByIds(customer, campaignIds = []) {
           impressions: Number(ci.impressions || 0),
           reach: Number(ci.reach || 0),
           clicks: Number(ci.clicks || 0),
+          linkClicks: extractActionCount(ci.actions, LINK_CLICK_ACTION_TYPES),
+          landingPageViews: extractActionCount(ci.actions, LANDING_PAGE_VIEW_ACTION_TYPES),
           ctr: Number(ci.ctr || 0),
           cpc: Number((Number(ci.cpc || 0) * fx.effectiveGhsPerUsd).toFixed(2)),
           cpm: Number((Number(ci.cpm || 0) * fx.effectiveGhsPerUsd).toFixed(2)),

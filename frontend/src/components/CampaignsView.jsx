@@ -220,6 +220,8 @@ export default function CampaignsView({ customer, metaData, onCustomerUpdated, o
       impressions: live.impressions ?? cc.impressions,
       reach: live.reach ?? cc.reach,
       clicks: live.clicks ?? cc.clicks,
+      linkClicks: live.linkClicks ?? cc.linkClicks,
+      landingPageViews: live.landingPageViews ?? cc.landingPageViews,
       ctr: live.ctr ?? cc.ctr,
       cpc: live.cpc ?? cc.cpc,
       cpm: live.cpm ?? cc.cpm,
@@ -518,6 +520,8 @@ export default function CampaignsView({ customer, metaData, onCustomerUpdated, o
     const impressions = Number(selectedCampaign.impressions || 0);
     const reach = Number(selectedCampaign.reach || Math.round(impressions * 0.74));
     const clicks = Number(selectedCampaign.clicks || 0);
+    const linkClicks = Number(selectedCampaign.linkClicks ?? 0);
+    const landingPageViews = Number(selectedCampaign.landingPageViews ?? 0);
     const ctr =
       selectedCampaign.ctr !== undefined
         ? Number(selectedCampaign.ctr)
@@ -901,11 +905,21 @@ export default function CampaignsView({ customer, metaData, onCustomerUpdated, o
                 </div>
 
                 <div className="p-4 rounded-xl bg-slate-50 border border-slate-200/80">
-                  <div className="text-[11px] font-medium text-slate-500">Link Clicks</div>
+                  <div className="text-[11px] font-medium text-slate-500">All Clicks</div>
                   <div className="text-lg font-bold text-slate-900 font-mono mt-1">
                     {clicks.toLocaleString()}
                   </div>
-                  <div className="text-[10px] text-slate-400 mt-0.5">Landed on funnel</div>
+                  <div className="text-[10px] text-slate-400 mt-0.5">
+                    {linkClicks > 0 ? `${linkClicks.toLocaleString()} link clicks` : 'Ad taps, likes & links'}
+                  </div>
+                </div>
+
+                <div className="p-4 rounded-xl bg-slate-50 border border-slate-200/80">
+                  <div className="text-[11px] font-medium text-slate-500">Landing Page Views</div>
+                  <div className="text-lg font-bold text-slate-900 font-mono mt-1">
+                    {landingPageViews.toLocaleString()}
+                  </div>
+                  <div className="text-[10px] text-slate-400 mt-0.5">Actually loaded site</div>
                 </div>
 
                 <div className="p-4 rounded-xl bg-slate-50 border border-slate-200/80">
@@ -1145,10 +1159,10 @@ export default function CampaignsView({ customer, metaData, onCustomerUpdated, o
                     </div>
                     <div className="border-x border-slate-200/60">
                       <div className="text-[10px] uppercase font-bold tracking-wider text-slate-400 flex items-center justify-center gap-0.5">
-                        Clicks
+                        Clicks / Views
                       </div>
                       <div className="text-xs font-bold text-slate-900 font-mono mt-0.5">
-                        {Number(c.clicks || 0).toLocaleString()}
+                        {Number(c.clicks || 0).toLocaleString()} / {Number(c.landingPageViews || 0).toLocaleString()}
                       </div>
                     </div>
                     <div>

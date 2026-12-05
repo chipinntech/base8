@@ -1688,7 +1688,7 @@ app.get('/api/meta/partner-info', (_req, res) => {
 
 // Lifetime Meta stats only ever grow. Keep the last known numbers on each campaign so they survive
 // pausing, Meta API hiccups (empty or missing insights) and server restarts.
-const STAT_FIELDS = ['spend', 'impressions', 'reach', 'clicks', 'ctr', 'cpc', 'cpm', 'leads'];
+const STAT_FIELDS = ['spend', 'impressions', 'reach', 'clicks', 'linkClicks', 'landingPageViews', 'ctr', 'cpc', 'cpm', 'leads'];
 
 function rememberCampaignStats(customer, liveById) {
   let changed = false;
@@ -1735,11 +1735,15 @@ function summarizeCampaignRows(rows) {
   const spend = Number(rows.reduce((s, c) => s + Number(c.spend || 0), 0).toFixed(2));
   const impressions = rows.reduce((s, c) => s + Number(c.impressions || 0), 0);
   const clicks = rows.reduce((s, c) => s + Number(c.clicks || 0), 0);
+  const linkClicks = rows.reduce((s, c) => s + Number(c.linkClicks || 0), 0);
+  const landingPageViews = rows.reduce((s, c) => s + Number(c.landingPageViews || 0), 0);
   const leads = rows.reduce((s, c) => s + Number(c.leads || 0), 0);
   return {
     spend,
     impressions,
     clicks,
+    linkClicks,
+    landingPageViews,
     ctr: impressions > 0 ? Number(((clicks / impressions) * 100).toFixed(2)) : 0,
     cpc: clicks > 0 ? Number((spend / clicks).toFixed(2)) : 0,
     leads,
