@@ -824,15 +824,15 @@ export async function getCampaignInsightsByIds(customer, campaignIds = []) {
   if (!token || ids.length === 0) return {};
   const fx = await getBufferedGhsPerUsd();
   const out = {};
-  for (let i = 0; i < ids.length; i += 40) {
-    const chunk = ids.slice(i, i + 40);
-    try {
-      const res = await fetch(
-        `${GRAPH_BASE}/?ids=${chunk.join(',')}&fields=id,name,status,effective_status,objective,insights.date_preset(maximum){spend,impressions,reach,clicks,ctr,cpc,cpm,actions}&access_token=${encodeURIComponent(token)}`
-      );
-      const json = await res.json().catch(() => ({}));
-      if (!res.ok || json.error) continue;
-      for (const [id, c] of Object.entries(json)) {
+  const fields = 'id,name,status,effective_status,objective,insights.date_preset(maximum){spend,impressions,reach,clicks,ctr,cpc,cpm,actions}';
+  await Promise.all(
+    ids.map(async (id) => {
+      try {
+        const res = await fetch(
+          `${GRAPH_BASE}/${encodeURIComponent(id)}?fields=${fields}&access_token=${encodeURIComponent(token)}`
+        );
+        const c = await res.json().catch(() => ({}));
+        if (!res.ok || c.error || !c.id) return;
         const ci = c?.insights?.data?.[0] || {};
         out[id] = {
           id,
@@ -848,11 +848,11 @@ export async function getCampaignInsightsByIds(customer, campaignIds = []) {
           cpm: Number((Number(ci.cpm || 0) * fx.effectiveGhsPerUsd).toFixed(2)),
           leads: extractActionCount(ci.actions, LEAD_ACTION_TYPES),
         };
+      } catch (err) {
+        console.warn('[Meta Insights By Id Notice]:', id, err.message);
       }
-    } catch (err) {
-      console.warn('[Meta Insights By Id Notice]:', err.message);
-    }
-  }
+    })
+  );
   return out;
 }
 
