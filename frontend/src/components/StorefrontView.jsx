@@ -10,6 +10,7 @@ import {
   Copy,
   ExternalLink,
   Flame,
+  Gift,
   Globe,
   Grid,
   Image as ImageIcon,
@@ -42,6 +43,7 @@ import {
 } from 'lucide-react';
 import { apiFetch, formatGhs } from '../api';
 import { compressImage, formatBytes } from '../utils/imageCompressor';
+import LeadCaptureCard from './LeadCaptureCard';
 
 const COLOR_PRESETS = [
   { name: 'Burgundy (Oben Signature)', primary: '#5B0B21', secondary: '#8B1E3F' },
@@ -644,7 +646,7 @@ export default function StorefrontView({ customer, onCustomerUpdated }) {
       {/* ========================================================================= */}
       <div className="bg-white rounded-xl border border-slate-200/90 px-4 py-2.5 shadow-xs flex flex-wrap items-center justify-between gap-3">
         {/* Left: Main Tabs */}
-        <div className="grid grid-cols-3 w-full sm:w-auto sm:flex items-center gap-1 p-0.5 bg-slate-100 rounded-lg">
+        <div className="grid grid-cols-2 sm:flex w-full sm:w-auto items-center gap-1 p-0.5 bg-slate-100 rounded-lg">
           <button
             type="button"
             onClick={() => setActiveTab('webpage')}
@@ -690,6 +692,26 @@ export default function StorefrontView({ customer, onCustomerUpdated }) {
             <span><span className="sm:hidden">Orders</span><span className="hidden sm:inline">Live Orders</span></span>
             <span className="text-[10px] px-1.5 py-0.2 rounded-full font-bold bg-emerald-100 text-emerald-800">
               {orders.length}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveTab('leads')}
+            className={`inline-flex items-center justify-center gap-1 sm:gap-1.5 px-1.5 sm:px-3.5 py-1.5 text-[11px] sm:text-xs font-bold rounded-md transition-all cursor-pointer ${
+              activeTab === 'leads'
+                ? 'bg-slate-900 text-white shadow-xs'
+                : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/50'
+            }`}
+          >
+            <Gift className="w-3.5 h-3.5" />
+            <span><span className="sm:hidden">Leads</span><span className="hidden sm:inline">Lead Capture</span></span>
+            <span className={`text-[10px] px-1.5 py-0.2 rounded-full font-bold ${
+              customer?.leadCapture?.enabled
+                ? 'bg-emerald-100 text-emerald-800'
+                : 'bg-slate-200 text-slate-600'
+            }`}>
+              {customer?.leadCapture?.enabled ? 'On' : 'Off'}
             </span>
           </button>
         </div>
@@ -2578,6 +2600,15 @@ export default function StorefrontView({ customer, onCustomerUpdated }) {
               </form>
             </div>
           )}
+        </div>
+      )}
+
+      {/* =================================================================== */}
+      {/* TAB 4: LEAD CAPTURE (FIRST-ORDER DISCOUNT CODES & SMS FOLLOW-UP)   */}
+      {/* =================================================================== */}
+      {activeTab === 'leads' && (
+        <div className="max-w-3xl">
+          <LeadCaptureCard customer={customer} />
         </div>
       )}
     </div>
