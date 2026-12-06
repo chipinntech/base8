@@ -281,12 +281,47 @@ function getGrowthSettings(customer) {
 const LEAD_CODE_DAYS = 6; // the day-5 message says the code ends tomorrow
 const LEADS_MAX_PER_STORE = 2000;
 
+const LEAD_OFFER_TYPES = ['amount', 'percent', 'free_delivery', 'gift'];
+
 function getLeadCaptureSettings(customer) {
   const l = customer?.leadCapture || {};
   return {
     enabled: Boolean(l.enabled),
+    offerType: LEAD_OFFER_TYPES.includes(l.offerType) ? l.offerType : 'amount',
     discountGhs: Math.min(200, Math.max(1, Number(l.discountGhs || 10))),
+    discountPercent: Math.min(50, Math.max(5, Number(l.discountPercent || 10))),
+    giftText: String(l.giftText || '').trim().slice(0, 40),
   };
+}
+
+/** The offer a code carries. Codes keep the offer they were given, even if the seller changes it later. */
+function offerFromSettings(settings) {
+  const type = settings.offerType === 'gift' && !settings.giftText ? 'amount' : settings.offerType;
+  if (type === 'percent') return { type, percent: settings.discountPercent };
+  if (type === 'free_delivery') return { type };
+  if (type === 'gift') return { type, gift: settings.giftText };
+  return { type: 'amount', amountGhs: settings.discountGhs };
+}
+
+function leadOffer(lead) {
+  if (lead?.offer?.type) return lead.offer;
+  return { type: 'amount', amountGhs: Number(lead?.discountGhs || 0) }; // codes made before offer types
+}
+
+/** Short wording for SMS (plain "GHS": the cedi sign would double the SMS cost). */
+function offerSmsLabel(offer) {
+  if (offer.type === 'percent') return `${offer.percent}% off`;
+  if (offer.type === 'free_delivery') return 'free delivery';
+  if (offer.type === 'gift') return `a free ${String(offer.gift).slice(0, 30)}`;
+  return `GHS ${Number(offer.amountGhs)} off`;
+}
+
+/** Money taken off an order by an offer: at most half the order. Delivery and gift offers change no price. */
+function offerDiscountGhs(offer, amount) {
+  let off = 0;
+  if (offer.type === 'amount') off = Number(offer.amountGhs || 0);
+  else if (offer.type === 'percent') off = (amount * Number(offer.percent || 0)) / 100;
+  return Number(Math.min(off, amount / 2).toFixed(2));
 }
 
 function randomFrom(alphabet, length) {
@@ -316,15 +351,15 @@ function storeLinkForLead(customer, lead) {
 
 function leadSmsText(customer, lead, step) {
   const store = String(customer.funnel?.storeName || customer.name || 'The store').trim().slice(0, 30);
-  const off = `GHS ${Number(lead.discountGhs)}`;
+  const offer = offerSmsLabel(leadOffer(lead));
   const link = storeLinkForLead(customer, lead);
   if (step === 'day2') {
-    return `${store}: still thinking about it? Your ${off} off code ${lead.code} is waiting. Shop or stop texts: ${link}`;
+    return `${store}: still thinking about it? Code ${lead.code} gets you ${offer} on your first order. Shop or stop texts: ${link}`;
   }
   if (step === 'day5') {
-    return `${store}: last chance, your ${off} off code ${lead.code} ends tomorrow. Shop or stop texts: ${link}`;
+    return `${store}: last chance, code ${lead.code} for ${offer} ends tomorrow. Shop or stop texts: ${link}`;
   }
-  return `${store}: your ${off} off code is ${lead.code}. Use it on your first order. Shop or stop texts: ${link}`;
+  return `${store}: your code ${lead.code} gets you ${offer} on your first order. Shop or stop texts: ${link}`;
 }
 
 /** A buyer who orders stops getting lead messages, whether or not they used the code. */
@@ -1992,7 +2027,7 @@ app.get('/api/funnels/:slug', (req, res) => {
     })(),
     leadOffer: (() => {
       const lc = getLeadCaptureSettings(customer);
-      return lc.enabled ? { discountGhs: lc.discountGhs } : null;
+      return lc.enabled ? offerFromSettings(lc) : null;
     })(),
   });
 });
@@ -2028,7 +2063,7 @@ app.post('/api/funnels/:slug/capture', async (req, res) => {
   const existing = customer.leads.find((l) => l.phone === phone);
   if (existing) {
     if (leadIsLive(existing)) {
-      return res.json({ ok: true, code: existing.code, discountGhs: existing.discountGhs, expiresAt: existing.expiresAt, token: existing.token, smsSent: false, existing: true });
+      return res.json({ ok: true, code: existing.code, offer: leadOffer(existing), expiresAt: existing.expiresAt, token: existing.token, smsSent: false, existing: true });
     }
     return res.status(409).json({ error: 'This number has already had a welcome code.' });
   }
@@ -2043,7 +2078,7 @@ app.post('/api/funnels/:slug/capture', async (req, res) => {
     phone,
     name,
     code: makeLeadCode(customer.leads),
-    discountGhs: settings.discountGhs,
+    offer: offerFromSettings(settings),
     status: 'new',
     optedOut: false,
     campaignId: campaign ? campaign.id : undefined,
@@ -2082,7 +2117,7 @@ app.post('/api/funnels/:slug/capture', async (req, res) => {
     userAgent: String(req.headers['user-agent'] || '').slice(0, 400) || undefined,
   }).catch((err) => console.error('[CAPI Lead Capture Error]:', err?.message || err));
 
-  res.json({ ok: true, code: lead.code, discountGhs: lead.discountGhs, expiresAt: lead.expiresAt, token: lead.token, eventId: lead.id, smsSent });
+  res.json({ ok: true, code: lead.code, offer: lead.offer, expiresAt: lead.expiresAt, token: lead.token, eventId: lead.id, smsSent });
 });
 
 // Opened from an SMS link: returns the buyer's code so the store can apply it
@@ -2093,7 +2128,7 @@ app.get('/api/funnels/:slug/lead-link/:token', (req, res) => {
   if (!lead) return res.status(404).json({ error: 'Link not found' });
   res.json({
     code: lead.code,
-    discountGhs: lead.discountGhs,
+    offer: leadOffer(lead),
     expiresAt: lead.expiresAt,
     usable: leadIsLive(lead),
     optedOut: Boolean(lead.optedOut),
@@ -2180,6 +2215,7 @@ app.post('/api/funnels/:slug/order', (req, res) => {
 
   // Welcome code from lead capture: single use, at most half the order
   let usedLead = null;
+  let usedOffer = null;
   let discountGhs = 0;
   const codeIn = String(discountCode || '').trim().toUpperCase();
   if (codeIn) {
@@ -2187,7 +2223,8 @@ app.post('/api/funnels/:slug/order', (req, res) => {
     if (!usedLead || !leadIsLive(usedLead)) {
       return res.status(400).json({ error: 'That code is not valid or has already been used. Remove it to order.' });
     }
-    discountGhs = Number(Math.min(Number(usedLead.discountGhs || 0), amount / 2).toFixed(2));
+    usedOffer = leadOffer(usedLead);
+    discountGhs = offerDiscountGhs(usedOffer, amount);
     amount = Number((amount - discountGhs).toFixed(2));
   }
 
@@ -2231,7 +2268,7 @@ app.post('/api/funnels/:slug/order', (req, res) => {
       : String(productName || db.customers[idx].funnel.headline || 'Store Item').trim(),
     totalPieces: Array.isArray(items) ? items.reduce((s, i) => s + Number(i.quantity || 1), 0) : 1,
     amountGhs: amount,
-    ...(usedLead ? { discountCode: usedLead.code, discountGhs } : {}),
+    ...(usedLead ? { discountCode: usedLead.code, discountGhs, offerUsed: offerSmsLabel(usedOffer) } : {}),
     source: sourceName,
     orderStatus: 'pending',
     paymentStatus: 'unpaid',
@@ -2270,8 +2307,8 @@ app.post('/api/funnels/:slug/order', (req, res) => {
       ? items.map((i) => `${i.product_name || i.productName || 'Item'}${i.size ? ` (${i.size})` : ''} x${i.quantity || 1}`).join(', ')
       : String(productName || db.customers[idx].funnel?.headline || 'Store Item').trim();
     const smsText = orderMode === 'express_offer'
-      ? `NEW EXPRESS ORDER (${orderCode}): Buyer ${buyerPhoneClean} wants ${itemSummary} (GHS ${amount}). Message or call them on WhatsApp within 5 mins!`
-      : `NEW BASE8 ORDER (${orderCode}): ${newOrder.customerName} (${buyerPhoneClean}) ordered ${itemSummary} - GHS ${amount}${usedLead ? ` after GHS ${discountGhs} code ${usedLead.code}` : ''}.`;
+      ? `NEW EXPRESS ORDER (${orderCode}): Buyer ${buyerPhoneClean} wants ${itemSummary} (GHS ${amount}${usedLead ? `, code ${usedLead.code}: ${offerSmsLabel(usedOffer)}` : ''}). Message or call them on WhatsApp within 5 mins!`
+      : `NEW BASE8 ORDER (${orderCode}): ${newOrder.customerName} (${buyerPhoneClean}) ordered ${itemSummary} - GHS ${amount}${usedLead ? ` with code ${usedLead.code} (${offerSmsLabel(usedOffer)})` : ''}.`;
     sendGhanaSms(sellerPhone, smsText).catch((err) => {
       console.error('[Seller Order SMS Error]:', err?.message || err);
     });
@@ -2458,10 +2495,20 @@ app.patch('/api/customers/:id/growth-settings', async (req, res) => {
   if (body.productCostGhs !== undefined) next.productCostGhs = Math.max(0, Number(body.productCostGhs) || 0);
   if (body.deliveryCostGhs !== undefined) next.deliveryCostGhs = Math.max(0, Number(body.deliveryCostGhs) || 0);
   db.customers[idx].growthSettings = next;
-  if (body.leadCaptureEnabled !== undefined || body.leadDiscountGhs !== undefined) {
+  const leadKeys = ['leadCaptureEnabled', 'leadOfferType', 'leadDiscountGhs', 'leadDiscountPercent', 'leadGiftText'];
+  if (leadKeys.some((k) => body[k] !== undefined)) {
     const lc = { ...(db.customers[idx].leadCapture || {}) };
     if (body.leadCaptureEnabled !== undefined) lc.enabled = Boolean(body.leadCaptureEnabled);
+    if (body.leadOfferType !== undefined) {
+      if (!LEAD_OFFER_TYPES.includes(body.leadOfferType)) return res.status(400).json({ error: 'Pick an offer type.' });
+      lc.offerType = body.leadOfferType;
+    }
     if (body.leadDiscountGhs !== undefined) lc.discountGhs = Math.min(200, Math.max(1, Math.round(Number(body.leadDiscountGhs) || 10)));
+    if (body.leadDiscountPercent !== undefined) lc.discountPercent = Math.min(50, Math.max(5, Math.round(Number(body.leadDiscountPercent) || 10)));
+    if (body.leadGiftText !== undefined) lc.giftText = String(body.leadGiftText || '').trim().slice(0, 40);
+    if (lc.offerType === 'gift' && !String(lc.giftText || '').trim()) {
+      return res.status(400).json({ error: 'Say what the free gift is, e.g. "pair of socks".' });
+    }
     db.customers[idx].leadCapture = lc;
   }
   await saveDb(db);
@@ -2484,7 +2531,7 @@ app.get('/api/customers/:id/leads', async (req, res) => {
     phone: l.phone,
     name: l.name,
     code: l.code,
-    discountGhs: l.discountGhs,
+    offer: leadOffer(l),
     status: leadIsLive(l) ? 'waiting' : l.status === 'ordered' ? 'ordered' : 'expired',
     usedCode: Boolean(l.usedCode),
     optedOut: Boolean(l.optedOut),

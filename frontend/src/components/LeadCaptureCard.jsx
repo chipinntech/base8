@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Gift, MessageSquare } from 'lucide-react';
 import { apiFetch, formatGhs } from '../api';
+import { OFFER_TYPES, offerHeadline } from '../utils/leadOffer';
 
 const STATUS_LABEL = {
   waiting: { text: 'Code not used yet', cls: 'bg-amber-50 text-amber-700 border-amber-200' },
@@ -22,6 +23,48 @@ function timeAgo(iso) {
   return `${Math.round(hours / 24)}d ago`;
 }
 
+function draftFromSettings(settings) {
+  return {
+    offerType: settings?.offerType || 'amount',
+    discountGhs: String(settings?.discountGhs ?? 10),
+    discountPercent: String(settings?.discountPercent ?? 10),
+    giftText: settings?.giftText || '',
+  };
+}
+
+function offerFromDraft(d) {
+  if (d.offerType === 'percent') return { type: 'percent', percent: Number(d.discountPercent) || 0 };
+  if (d.offerType === 'free_delivery') return { type: 'free_delivery' };
+  if (d.offerType === 'gift') return { type: 'gift', gift: d.giftText.trim() || 'gift' };
+  return { type: 'amount', amountGhs: Number(d.discountGhs) || 0 };
+}
+
+function draftProblem(d) {
+  if (d.offerType === 'amount' && !(Number(d.discountGhs) >= 1 && Number(d.discountGhs) <= 200)) return 'Pick an amount from ₵1 to ₵200.';
+  if (d.offerType === 'percent' && !(Number(d.discountPercent) >= 5 && Number(d.discountPercent) <= 50)) return 'Pick from 5% to 50%.';
+  if (d.offerType === 'gift' && !d.giftText.trim()) return 'Say what the gift is.';
+  return '';
+}
+
+// How the offer looks to buyers on the store, so sellers see it before saving
+function OfferPreview({ offer }) {
+  return (
+    <div className="rounded-2xl bg-[#F8F6F4] border border-slate-200/80 p-3">
+      <div className="text-[11px] font-medium text-slate-500 mb-2">Buyers see this on your store</div>
+      <div className="flex items-center gap-3 rounded-2xl border border-[#E6DCE0] bg-white p-3 shadow-sm">
+        <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[#FFF0E6] text-[#EA6422]">
+          <Gift className="h-4 w-4" />
+        </div>
+        <div className="min-w-0 flex-1">
+          <div className="text-[13px] font-extrabold leading-snug text-[#1D1417]">{offerHeadline(offer)}</div>
+          <div className="text-[11px] text-[#7A6B70]">We text you the code</div>
+        </div>
+        <span className="elite-gradient shrink-0 rounded-xl px-3 py-2 text-[11px] font-extrabold text-white">Get code</span>
+      </div>
+    </div>
+  );
+}
+
 function Stat({ label, value }) {
   return (
     <div className="rounded-xl border border-slate-200/80 bg-slate-50/60 p-3">
@@ -39,7 +82,7 @@ export default function LeadCaptureCard({ customer }) {
   const [info, setInfo] = useState(null);
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
-  const [discountInput, setDiscountInput] = useState('10');
+  const [draft, setDraft] = useState(() => draftFromSettings(null));
 
   useEffect(() => {
     if (!customer?.id) return;
@@ -48,7 +91,7 @@ export default function LeadCaptureCard({ customer }) {
       .then((res) => {
         if (cancelled) return;
         setInfo(res);
-        setDiscountInput(String(res.settings?.discountGhs ?? 10));
+        setDraft(draftFromSettings(res.settings));
       })
       .catch((err) => !cancelled && setError(err.message));
     return () => {
@@ -65,7 +108,7 @@ export default function LeadCaptureCard({ customer }) {
         body: JSON.stringify(patch),
       });
       setInfo((prev) => ({ ...prev, settings: res.leadCapture }));
-      setDiscountInput(String(res.leadCapture?.discountGhs ?? discountInput));
+      setDraft(draftFromSettings(res.leadCapture));
     } catch (err) {
       setError(err.message);
     } finally {
@@ -84,7 +127,17 @@ export default function LeadCaptureCard({ customer }) {
 
   const { settings, summary, leads, smsPriceGhs } = info;
   const enabled = Boolean(settings?.enabled);
-  const discountChanged = Number(discountInput) !== Number(settings?.discountGhs);
+  const saved = draftFromSettings(settings);
+  const draftChanged = JSON.stringify(saved) !== JSON.stringify(draft);
+  const problem = draftProblem(draft);
+  const setField = (field, value) => setDraft((d) => ({ ...d, [field]: value }));
+  const saveOffer = () =>
+    save({
+      leadOfferType: draft.offerType,
+      leadDiscountGhs: Number(draft.discountGhs),
+      leadDiscountPercent: Number(draft.discountPercent),
+      leadGiftText: draft.giftText,
+    });
   const smsCostPerLead = Number((Number(smsPriceGhs || 0.05) * 3).toFixed(2));
 
   return (
@@ -121,37 +174,107 @@ export default function LeadCaptureCard({ customer }) {
         </button>
       </div>
 
-      <div className="flex flex-wrap items-end gap-2">
-        <div>
-          <label htmlFor="lead-discount" className="block text-[11px] font-medium text-slate-500 mb-1">
-            Code value (₵)
-          </label>
-          <input
-            id="lead-discount"
-            type="number"
-            min="1"
-            max="200"
-            inputMode="numeric"
-            value={discountInput}
-            onChange={(e) => setDiscountInput(e.target.value)}
-            className="w-28 text-sm px-3 py-2 rounded-xl border border-slate-200 bg-white tabular-nums focus:outline-none focus:border-slate-400"
-          />
+      {enabled && (
+        <div className="space-y-3">
+          <div>
+            <div className="text-[11px] font-medium text-slate-500 mb-1.5">Your offer</div>
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-1 p-1 rounded-xl bg-slate-100" role="radiogroup" aria-label="Offer type">
+              {OFFER_TYPES.map((t) => (
+                <button
+                  key={t.id}
+                  type="button"
+                  role="radio"
+                  aria-checked={draft.offerType === t.id}
+                  onClick={() => setField('offerType', t.id)}
+                  className={`h-9 rounded-lg text-xs font-semibold cursor-pointer transition-colors ${
+                    draft.offerType === t.id ? 'bg-white text-slate-950 shadow-sm' : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  {t.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {draft.offerType === 'amount' && (
+            <div>
+              <label htmlFor="lead-amount" className="block text-[11px] font-medium text-slate-500 mb-1">Amount off (₵)</label>
+              <input
+                id="lead-amount"
+                type="number"
+                min="1"
+                max="200"
+                inputMode="numeric"
+                value={draft.discountGhs}
+                onChange={(e) => setField('discountGhs', e.target.value)}
+                className="w-28 text-sm px-3 py-2 rounded-xl border border-slate-200 bg-white tabular-nums focus:outline-none focus:border-slate-400"
+              />
+            </div>
+          )}
+          {draft.offerType === 'percent' && (
+            <div>
+              <label htmlFor="lead-percent" className="block text-[11px] font-medium text-slate-500 mb-1">Percent off (5 to 50)</label>
+              <input
+                id="lead-percent"
+                type="number"
+                min="5"
+                max="50"
+                inputMode="numeric"
+                value={draft.discountPercent}
+                onChange={(e) => setField('discountPercent', e.target.value)}
+                className="w-28 text-sm px-3 py-2 rounded-xl border border-slate-200 bg-white tabular-nums focus:outline-none focus:border-slate-400"
+              />
+            </div>
+          )}
+          {draft.offerType === 'free_delivery' && (
+            <p className="text-[11px] text-slate-500">
+              The order total stays the same. The order and your SMS alert say the buyer has free delivery, so don't charge them for it.
+            </p>
+          )}
+          {draft.offerType === 'gift' && (
+            <div>
+              <label htmlFor="lead-gift" className="block text-[11px] font-medium text-slate-500 mb-1">What's the gift?</label>
+              <input
+                id="lead-gift"
+                type="text"
+                maxLength={40}
+                placeholder="e.g. pair of socks"
+                value={draft.giftText}
+                onChange={(e) => setField('giftText', e.target.value)}
+                className="w-full max-w-xs text-sm px-3 py-2 rounded-xl border border-slate-200 bg-white focus:outline-none focus:border-slate-400"
+              />
+            </div>
+          )}
+
+          <OfferPreview offer={offerFromDraft(draft)} />
+
+          {problem && draftChanged && <p className="text-[11px] font-semibold text-rose-600">{problem}</p>}
+          {draftChanged && (
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                disabled={saving || Boolean(problem)}
+                onClick={saveOffer}
+                className="h-9 px-4 rounded-full bg-slate-950 hover:bg-slate-800 text-white text-xs font-semibold cursor-pointer disabled:opacity-50"
+              >
+                {saving ? 'Saving...' : 'Save offer'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setDraft(saved)}
+                className="h-9 px-3 rounded-full text-xs font-semibold text-slate-500 hover:text-slate-800 cursor-pointer"
+              >
+                Cancel
+              </button>
+            </div>
+          )}
+
+          <p className="text-[11px] text-slate-500">
+            Each code works once on a first order, and money off is at most half the order. Codes keep the offer they were
+            given if you change it later. Texts cost about {formatGhs(smsCostPerLead)} per lead from your wallet.
+          </p>
         </div>
-        {discountChanged && (
-          <button
-            type="button"
-            disabled={saving || !(Number(discountInput) >= 1)}
-            onClick={() => save({ leadDiscountGhs: Number(discountInput) })}
-            className="h-9 px-4 rounded-full bg-slate-950 hover:bg-slate-800 text-white text-xs font-semibold cursor-pointer disabled:opacity-50"
-          >
-            Save
-          </button>
-        )}
-        <p className="text-[11px] text-slate-500 basis-full">
-          A code takes at most half off an order and works once. Texts cost about {formatGhs(smsCostPerLead)} per lead
-          from your wallet.
-        </p>
-      </div>
+      )}
 
       {error && <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-xs text-red-700">{error}</div>}
 

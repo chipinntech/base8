@@ -28,6 +28,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { apiFetch, formatGhs } from '../api';
+import { offerAppliedNote, offerDiscount, offerHeadline, offerShort } from '../utils/leadOffer';
 
 function injectMetaPixel(pixelId) {
   if (!pixelId || window.fbq) return;
@@ -55,7 +56,10 @@ function injectMetaPixel(pixelId) {
 function readSavedLead(slug) {
   try {
     const saved = JSON.parse(localStorage.getItem(`b8_lead_${slug}`) || 'null');
-    if (saved?.code && new Date(saved.expiresAt || 0).getTime() > Date.now()) return saved;
+    if (saved?.code && new Date(saved.expiresAt || 0).getTime() > Date.now()) {
+      // Codes saved before offer types carried only a cedi amount
+      return saved.offer ? saved : { ...saved, offer: { type: 'amount', amountGhs: Number(saved.discountGhs || 0) } };
+    }
   } catch {
     // storage unavailable
   }
@@ -73,10 +77,69 @@ function writeSavedLead(slug, lead) {
 
 const CAPTURE_DISMISS_DAYS = 3;
 
-// "₵15" rather than "₵15.00" for offer amounts
-function formatOff(amount) {
-  const n = Number(amount || 0);
-  return Number.isInteger(n) ? `₵${n}` : formatGhs(n);
+// Bar offering the code, shown after 15 seconds on either store layout
+function LeadOfferBar({ offer, onGetCode, onDismiss }) {
+  return (
+    <div className="fixed inset-x-3 bottom-3 z-30 sm:inset-x-auto sm:right-5 sm:bottom-5 sm:w-[360px]">
+      <div className="flex items-center gap-3 rounded-2xl border border-[#E6DCE0] bg-white p-3 shadow-xl">
+        <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#FFF0E6] text-[#EA6422]">
+          <Gift className="h-5 w-5" />
+        </div>
+        <div className="min-w-0 flex-1">
+          <div className="text-sm font-extrabold leading-snug text-[#1D1417]">{offerHeadline(offer)}</div>
+          <div className="text-[11px] text-[#7A6B70]">We text you the code</div>
+        </div>
+        <button
+          type="button"
+          onClick={onGetCode}
+          className="elite-gradient h-10 shrink-0 cursor-pointer rounded-xl px-3.5 text-xs font-extrabold text-white shadow-xs hover:opacity-95"
+        >
+          Get code
+        </button>
+        <button
+          type="button"
+          onClick={onDismiss}
+          aria-label="No thanks"
+          className="flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-full text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+        >
+          <X className="h-4 w-4" />
+        </button>
+      </div>
+    </div>
+  );
+}
+
+// Strip under the store header: the saved code, and a stop-texts button when opened from a text
+function LeadCodeStrip({ savedLead, smsLink, onStopTexts, appliedWhere = 'at checkout', widthClass = 'max-w-6xl' }) {
+  if (!savedLead && !smsLink) return null;
+  return (
+    <div className="border-b border-[#EAE1E4] bg-[#FFF7F0]">
+      <div className={`mx-auto flex ${widthClass} flex-wrap items-center justify-between gap-x-3 gap-y-1 px-3.5 py-2 text-xs text-[#5B0B21] sm:px-6`}>
+        {savedLead ? (
+          <span className="inline-flex items-center gap-1.5 font-semibold">
+            <Gift className="h-3.5 w-3.5 shrink-0" />
+            <span>
+              Code <span className="font-mono font-black">{savedLead.code}</span> for {offerShort(savedLead.offer)} is applied {appliedWhere}
+            </span>
+          </span>
+        ) : (
+          <span className="font-semibold">Welcome back</span>
+        )}
+        {smsLink &&
+          (smsLink.optedOut ? (
+            <span className="text-[11px] text-[#7A6B70]">Texts stopped</span>
+          ) : (
+            <button
+              type="button"
+              onClick={onStopTexts}
+              className="min-h-9 cursor-pointer text-[11px] font-semibold text-[#7A6B70] underline hover:text-[#5B0B21]"
+            >
+              Stop texts from this store
+            </button>
+          ))}
+      </div>
+    </div>
+  );
 }
 
 function captureDismissedRecently(slug) {
@@ -160,7 +223,7 @@ export default function PublicFunnel({ slug, refCode }) {
       .then((res) => {
         setSmsLink({ token, optedOut: Boolean(res.optedOut) });
         if (res.usable) {
-          const lead = { code: res.code, discountGhs: res.discountGhs, expiresAt: res.expiresAt };
+          const lead = { code: res.code, offer: res.offer, expiresAt: res.expiresAt };
           writeSavedLead(slug, lead);
           setSavedLead(lead);
         }
@@ -369,9 +432,45 @@ export default function PublicFunnel({ slug, refCode }) {
   const brandPrimary = funnel.primaryColor || '#5B0B21';
   const brandSecondary = funnel.secondaryColor || '#8B1E3F';
 
+  const leadLayer = (
+    <>
+      {leadOffer && captureBarVisible && !savedLead && (funnel.template === 'express' || totalCartPieces === 0) && (
+        <LeadOfferBar offer={leadOffer} onGetCode={() => setCaptureOpen(true)} onDismiss={dismissCaptureBar} />
+      )}
+      {captureOpen && leadOffer && (
+        <LeadCaptureModal
+          slug={slug}
+          storeName={storeName}
+          offer={leadOffer}
+          onClose={() => setCaptureOpen(false)}
+          onCaptured={handleLeadCaptured}
+        />
+      )}
+    </>
+  );
+
+  const clearUsedLead = (order) => {
+    if (order?.discountCode) {
+      writeSavedLead(slug, null);
+      setSavedLead(null);
+    }
+  };
+
   if (funnel.template === 'express') {
     return (
+      <>
       <ExpressOfferFunnel
+        savedLead={savedLead}
+        onOrderPlaced={clearUsedLead}
+        leadStrip={
+          <LeadCodeStrip
+            savedLead={savedLead}
+            smsLink={smsLink}
+            onStopTexts={handleStopTexts}
+            appliedWhere="to your order"
+            widthClass="max-w-lg"
+          />
+        }
         funnel={funnel}
         storeName={storeName}
         tagline={tagline}
@@ -385,6 +484,8 @@ export default function PublicFunnel({ slug, refCode }) {
         trackOpen={trackOpen}
         setTrackOpen={setTrackOpen}
       />
+      {leadLayer}
+      </>
     );
   }
 
@@ -444,33 +545,7 @@ export default function PublicFunnel({ slug, refCode }) {
         </div>
       </header>
 
-      {(savedLead || smsLink) && (
-        <div className="border-b border-[#EAE1E4] bg-[#FFF7F0]">
-          <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-x-3 gap-y-1 px-3.5 py-2 text-xs text-[#5B0B21] sm:px-6">
-            {savedLead ? (
-              <span className="inline-flex items-center gap-1.5 font-semibold">
-                <Gift className="h-3.5 w-3.5 shrink-0" />
-                Your {formatOff(savedLead.discountGhs)} off code <span className="font-mono font-black">{savedLead.code}</span> is applied at checkout
-              </span>
-            ) : (
-              <span className="font-semibold">Welcome back</span>
-            )}
-            {smsLink && (
-              smsLink.optedOut ? (
-                <span className="text-[11px] text-[#7A6B70]">Texts stopped</span>
-              ) : (
-                <button
-                  type="button"
-                  onClick={handleStopTexts}
-                  className="min-h-9 cursor-pointer text-[11px] font-semibold text-[#7A6B70] underline hover:text-[#5B0B21]"
-                >
-                  Stop texts from this store
-                </button>
-              )
-            )}
-          </div>
-        </div>
-      )}
+      <LeadCodeStrip savedLead={savedLead} smsLink={smsLink} onStopTexts={handleStopTexts} />
 
       {/* 2. Signature Boutique Hero Banner */}
       <section className="mx-auto w-full max-w-6xl px-3.5 pt-3.5 sm:px-6 sm:pt-6">
@@ -725,38 +800,6 @@ export default function PublicFunnel({ slug, refCode }) {
         )}
       </main>
 
-      {/* Lead capture offer: only while the bag is empty, so it never covers checkout */}
-      {leadOffer && captureBarVisible && !savedLead && totalCartPieces === 0 && (
-        <div className="fixed inset-x-3 bottom-3 z-30 sm:inset-x-auto sm:right-5 sm:bottom-5 sm:w-[360px]">
-          <div className="flex items-center gap-3 rounded-2xl border border-[#E6DCE0] bg-white p-3 shadow-xl">
-            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#FFF0E6] text-[#EA6422]">
-              <Gift className="h-5 w-5" />
-            </div>
-            <div className="min-w-0 flex-1">
-              <div className="text-sm font-extrabold leading-snug text-[#1D1417]">
-                Get {formatOff(leadOffer.discountGhs)} off your first order
-              </div>
-              <div className="text-[11px] text-[#7A6B70]">We text you the code</div>
-            </div>
-            <button
-              type="button"
-              onClick={() => setCaptureOpen(true)}
-              className="elite-gradient h-10 shrink-0 cursor-pointer rounded-xl px-3.5 text-xs font-extrabold text-white shadow-xs hover:opacity-95"
-            >
-              Get code
-            </button>
-            <button
-              type="button"
-              onClick={dismissCaptureBar}
-              aria-label="No thanks"
-              className="flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-full text-slate-400 hover:bg-slate-100 hover:text-slate-700"
-            >
-              <X className="h-4 w-4" />
-            </button>
-          </div>
-        </div>
-      )}
-
       {/* 4. Mobile Sticky Bottom Cart Checkout Bar */}
       {totalCartPieces > 0 && (
         <div className="fixed inset-x-0 bottom-0 z-30 border-t border-[#E6DCE0] bg-white/95 p-3 shadow-lg backdrop-blur-md sm:hidden">
@@ -847,10 +890,7 @@ export default function PublicFunnel({ slug, refCode }) {
         onRemoveItem={handleRemoveItem}
         onOrderPlaced={(order) => {
           setCart([]);
-          if (order?.discountCode) {
-            writeSavedLead(slug, null);
-            setSavedLead(null);
-          }
+          clearUsedLead(order);
         }}
         funnelSlug={slug}
         refCode={refCode}
@@ -859,15 +899,8 @@ export default function PublicFunnel({ slug, refCode }) {
         savedLead={savedLead}
       />
 
-      {captureOpen && leadOffer && (
-        <LeadCaptureModal
-          slug={slug}
-          storeName={storeName}
-          discountGhs={leadOffer.discountGhs}
-          onClose={() => setCaptureOpen(false)}
-          onCaptured={handleLeadCaptured}
-        />
-      )}
+      {/* Lead capture offer: only while the bag is empty, so it never covers checkout */}
+      {leadLayer}
 
       {/* 8. Track Order Modal */}
       <TrackOrderModal
@@ -1092,7 +1125,7 @@ function ProductModal({ product, onClose, onAddToBag, onOrderNow }) {
 }
 
 // ─── LEAD CAPTURE MODAL: phone number for a first-order code ─────────────────────────
-function LeadCaptureModal({ slug, storeName, discountGhs, onClose, onCaptured }) {
+function LeadCaptureModal({ slug, storeName, offer, onClose, onCaptured }) {
   const [phone, setPhone] = useState('');
   const [name, setName] = useState('');
   const [consent, setConsent] = useState(false);
@@ -1116,7 +1149,7 @@ function LeadCaptureModal({ slug, storeName, discountGhs, onClose, onCaptured })
       if (window.fbq && res.eventId) {
         window.fbq('track', 'CompleteRegistration', {}, { eventID: res.eventId });
       }
-      const lead = { code: res.code, discountGhs: res.discountGhs, expiresAt: res.expiresAt };
+      const lead = { code: res.code, offer: res.offer, expiresAt: res.expiresAt };
       setResult({ ...lead, smsSent: res.smsSent, existing: res.existing });
       onCaptured(lead);
     } catch (err) {
@@ -1137,7 +1170,7 @@ function LeadCaptureModal({ slug, storeName, discountGhs, onClose, onCaptured })
           <div className="flex items-center gap-2">
             <Gift className="w-4 h-4 text-[#5B0B21]" />
             <h3 className="text-sm font-extrabold text-[#1D1417]">
-              {result ? 'Your code is ready' : `${formatOff(discountGhs)} off your first order`}
+              {result ? 'Your code is ready' : offerHeadline(offer)}
             </h3>
           </div>
           <button
@@ -1153,7 +1186,7 @@ function LeadCaptureModal({ slug, storeName, discountGhs, onClose, onCaptured })
         {result ? (
           <div className="p-5 text-center space-y-4">
             <div className="rounded-2xl border border-dashed border-[#5B0B21]/40 bg-[#FFF7F0] p-4">
-              <div className="text-[11px] font-semibold text-[#7A6B70]">{formatOff(result.discountGhs)} off code</div>
+              <div className="text-[11px] font-semibold text-[#7A6B70]">Code for {offerShort(result.offer)}</div>
               <div className="mt-1 font-mono text-2xl font-black tracking-widest text-[#5B0B21]">{result.code}</div>
               {expiresLabel && <div className="mt-1 text-[11px] text-[#7A6B70]">Use it by {expiresLabel}</div>}
             </div>
@@ -1175,7 +1208,7 @@ function LeadCaptureModal({ slug, storeName, discountGhs, onClose, onCaptured })
         ) : (
           <form onSubmit={handleSubmit} className="p-5 space-y-3">
             <p className="text-xs text-slate-600">
-              Leave your number and {storeName} will text you a {formatOff(discountGhs)} off code for your first order.
+              Leave your number and {storeName} will text you a code for {offerShort(offer)} on your first order.
             </p>
             <div>
               <label htmlFor="b8-lead-phone" className="block text-[11px] font-semibold text-slate-700 mb-1">
@@ -1272,10 +1305,9 @@ function CheckoutModal({
   const subtotalAmount = items.reduce((sum, i) => sum + i.line_total, 0);
   const codeEntered = discountCode.trim().toUpperCase();
   // The server checks every code; a saved code's amount is known here, so show it now
-  const knownDiscount =
-    codeEntered && savedLead?.code === codeEntered
-      ? Math.min(Number(savedLead.discountGhs || 0), subtotalAmount / 2)
-      : 0;
+  const savedCodeEntered = Boolean(codeEntered && savedLead?.code === codeEntered);
+  const knownDiscount = savedCodeEntered ? offerDiscount(savedLead.offer, subtotalAmount) : 0;
+  const appliedNote = savedCodeEntered ? offerAppliedNote(savedLead.offer, knownDiscount) : '';
   const totalAmount = confirmedOrder ? Number(confirmedOrder.amountGhs ?? subtotalAmount) : subtotalAmount - knownDiscount;
 
   const handleSubmit = async (e) => {
@@ -1341,7 +1373,11 @@ function CheckoutModal({
       ),
       ``,
       ...(confirmedOrder.discountCode
-        ? [`Code ${confirmedOrder.discountCode}: -₵${Number(confirmedOrder.discountGhs || 0).toFixed(2)}`]
+        ? [
+            Number(confirmedOrder.discountGhs || 0) > 0
+              ? `Code ${confirmedOrder.discountCode}: -₵${Number(confirmedOrder.discountGhs).toFixed(2)}`
+              : `Code ${confirmedOrder.discountCode}: ${confirmedOrder.offerUsed || 'offer'}`,
+          ]
         : []),
       `*TOTAL: ₵${totalAmount.toFixed(2)}*`,
     ];
@@ -1609,10 +1645,8 @@ function CheckoutModal({
                     </button>
                   )}
                 </div>
-                {knownDiscount > 0 ? (
-                  <p className="mt-1 text-[11px] font-semibold text-emerald-700">
-                    {formatGhs(knownDiscount)} off applied
-                  </p>
+                {appliedNote ? (
+                  <p className="mt-1 text-[11px] font-semibold text-emerald-700">{appliedNote}</p>
                 ) : codeEntered ? (
                   <p className="mt-1 text-[11px] text-slate-500">We check the code when you place your order.</p>
                 ) : null}
@@ -1802,6 +1836,9 @@ function ExpressOfferFunnel({
   refCode,
   trackOpen,
   setTrackOpen,
+  savedLead,
+  onOrderPlaced,
+  leadStrip,
 }) {
   const [countdown, setCountdown] = useState(() => getExpressCountdown(funnel));
   const [selectedProductIdx, setSelectedProductIdx] = useState(0);
@@ -1835,6 +1872,10 @@ function ExpressOfferFunnel({
 
   const displayPrice = activeProduct ? Number(activeProduct.price) : Number(funnel.priceGhs || 250);
   const totalPrice = displayPrice * quantity;
+  // Saved lead capture code: shown here, checked again by the server when the order is sent
+  const leadDiscount = savedLead ? offerDiscount(savedLead.offer, totalPrice) : 0;
+  const leadNote = savedLead ? offerAppliedNote(savedLead.offer, leadDiscount) : '';
+  const payablePrice = totalPrice - leadDiscount;
   const displayName = activeProduct ? activeProduct.name : (funnel.headline || storeName);
   const displayImage = activeProduct?.image_url || 'https://images.unsplash.com/photo-1509631179647-0177331693ae?auto=format&fit=crop&w=800&q=80';
   const brandGradient = `linear-gradient(135deg, ${brandPrimary} 0%, ${brandSecondary} 100%)`;
@@ -1876,6 +1917,7 @@ function ExpressOfferFunnel({
             : undefined,
           ref: refCode || '',
           attribution: getAttribution(slug),
+          discountCode: savedLead?.code || undefined,
         }),
       });
 
@@ -1883,12 +1925,13 @@ function ExpressOfferFunnel({
       if (window.fbq && res.order?.id) {
         window.fbq('track', 'Lead', {
           content_name: displayName,
-          value: totalPrice,
+          value: Number(res.order.amountGhs ?? payablePrice),
           currency: 'GHS',
         }, { eventID: res.order.id });
       }
 
       setConfirmedOrder(res.order);
+      onOrderPlaced?.(res.order);
     } catch (err) {
       setSubmitError(err.message || 'Could not submit your order. Please try again.');
     } finally {
@@ -1903,7 +1946,12 @@ function ExpressOfferFunnel({
       `Hi ${storeName}! I just reserved an Express Order on Base 8:`,
       `Order Code: *${confirmedOrder?.orderCode || ''}*`,
       `Item: *${displayName}*${selectedSize ? ` (Size ${selectedSize})` : ''}${selectedColor && selectedColor !== 'Default' ? ` - ${selectedColor}` : ''} x${quantity}`,
-      `Price: *${formatGhs(totalPrice)}* (Pay on Delivery)`,
+      confirmedOrder?.discountCode
+        ? `Code ${confirmedOrder.discountCode}: ${
+            Number(confirmedOrder.discountGhs || 0) > 0 ? `-${formatGhs(confirmedOrder.discountGhs)}` : confirmedOrder.offerUsed || 'offer'
+          }`
+        : '',
+      `Price: *${formatGhs(Number(confirmedOrder?.amountGhs ?? totalPrice))}* (Pay on Delivery)`,
       `My Number: ${buyerPhone}`,
       buyerLocation ? `Location: ${buyerLocation}` : '',
       `Please confirm delivery!`,
@@ -1966,6 +2014,8 @@ function ExpressOfferFunnel({
         </div>
       </header>
 
+      {leadStrip}
+
       {/* Main Express Conversion Card */}
       <main className="flex-1 w-full max-w-lg mx-auto px-3.5 py-4 space-y-4">
         {/* Product Switcher if multiple products exist */}
@@ -2022,8 +2072,11 @@ function ExpressOfferFunnel({
               </div>
               <div className="text-right shrink-0">
                 <div className="text-xl font-extrabold font-mono text-[#1D1417]">
-                  {formatGhs(totalPrice)}
+                  {formatGhs(payablePrice)}
                 </div>
+                {leadDiscount > 0 && (
+                  <div className="text-[10px] font-mono text-slate-400 line-through">{formatGhs(totalPrice)}</div>
+                )}
                 <div className="text-[10px] font-semibold text-emerald-700">
                   {quantity > 1 ? `${quantity} pcs · ` : ''}In Stock
                 </div>
@@ -2192,6 +2245,15 @@ function ExpressOfferFunnel({
                   </div>
                 )}
 
+                {savedLead && leadNote && (
+                  <div className="flex items-center gap-1.5 text-[11px] font-semibold text-emerald-700">
+                    <Gift className="w-3.5 h-3.5 shrink-0" />
+                    <span>
+                      Code <span className="font-mono">{savedLead.code}</span>: {leadNote}
+                    </span>
+                  </div>
+                )}
+
                 {submitError && (
                   <div className="p-2.5 rounded-xl bg-red-50 border border-red-200 text-xs text-red-700 font-medium">
                     {submitError}
@@ -2218,7 +2280,7 @@ function ExpressOfferFunnel({
         </div>
 
         {/* Location & Trust Footer */}
-        <div className="text-center text-[11px] text-[#7A6B70] pb-6 space-y-1">
+        <div className="text-center text-[11px] text-[#7A6B70] pb-24 space-y-1">
           <div className="inline-flex items-center gap-1 font-semibold">
             <MapPin className="w-3 h-3 text-[#5B0B21]" />
             {funnel.locationBanner || 'Accra · Kumasi · Nationwide Delivery'}
