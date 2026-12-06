@@ -24,6 +24,7 @@ import {
 } from 'lucide-react';
 import { apiFetch, formatGhs } from '../api';
 import VerificationModal from './VerificationModal';
+import LeadCaptureCard from './LeadCaptureCard';
 
 export default function BusinessOwnerView({
   customer,
@@ -760,6 +761,8 @@ export default function BusinessOwnerView({
               ))}
             </div>
           </div>
+
+          <LeadCaptureCard customer={customer} />
         </div>
 
         {/* ========================================================================= */}

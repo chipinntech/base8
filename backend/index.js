@@ -1,5 +1,6 @@
 import express from 'express';
 import cors from 'cors';
+import crypto from 'node:crypto';
 import { initDb, readDb, writeDb, saveDb } from './store.js';
 import {
   getMetaOverview,
@@ -65,7 +66,8 @@ app.use(
 app.use(express.json({ limit: '10mb' }));
 
 function sanitizeCustomer(c) {
-  const { metaAccessToken, ...rest } = c;
+  // Leads are served on their own route (GET /api/customers/:id/leads) to keep this payload small
+  const { metaAccessToken, leads: _leads, ...rest } = c;
   // Buyer IPs, browser ids and click ids stay on the server
   const funnel = rest.funnel && Array.isArray(rest.funnel.ordersList)
     ? { ...rest.funnel, ordersList: rest.funnel.ordersList.map((o) => {
@@ -268,6 +270,87 @@ function getGrowthSettings(customer) {
     autoRules: g.autoRules !== false,
     productCostGhs: Number(g.productCostGhs || 0),
     deliveryCostGhs: Number(g.deliveryCostGhs || 0),
+  };
+}
+
+// ============================================================================
+// LEAD CAPTURE: visitors who are not ready to buy leave a phone number for a first-order discount
+// code. They get the code by SMS now, a reminder on day 2 and a last call on day 5. Messages stop
+// as soon as they order or tap the stop link.
+// ============================================================================
+const LEAD_CODE_DAYS = 6; // the day-5 message says the code ends tomorrow
+const LEADS_MAX_PER_STORE = 2000;
+
+function getLeadCaptureSettings(customer) {
+  const l = customer?.leadCapture || {};
+  return {
+    enabled: Boolean(l.enabled),
+    discountGhs: Math.min(200, Math.max(1, Number(l.discountGhs || 10))),
+  };
+}
+
+function randomFrom(alphabet, length) {
+  let out = '';
+  for (let i = 0; i < length; i += 1) out += alphabet[crypto.randomInt(alphabet.length)];
+  return out;
+}
+
+function makeLeadCode(existing) {
+  // No 0/O or 1/I, so codes read cleanly from an SMS
+  const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  for (let i = 0; i < 20; i += 1) {
+    const code = randomFrom(alphabet, 6);
+    if (!existing.some((l) => l.code === code)) return code;
+  }
+  return `${randomFrom(alphabet, 6)}${Date.now().toString(36).slice(-2).toUpperCase()}`;
+}
+
+function leadIsLive(lead) {
+  return lead && lead.status === 'new' && new Date(lead.expiresAt || 0).getTime() > Date.now();
+}
+
+function storeLinkForLead(customer, lead) {
+  const origin = String(CLIENT_ORIGIN || '').split(',')[0].trim().replace(/\/+$/, '');
+  return `${origin}/f/${customer.funnel?.slug || ''}?l=${lead.token}`;
+}
+
+function leadSmsText(customer, lead, step) {
+  const store = String(customer.funnel?.storeName || customer.name || 'The store').trim().slice(0, 30);
+  const off = `GHS ${Number(lead.discountGhs)}`;
+  const link = storeLinkForLead(customer, lead);
+  if (step === 'day2') {
+    return `${store}: still thinking about it? Your ${off} off code ${lead.code} is waiting. Shop or stop texts: ${link}`;
+  }
+  if (step === 'day5') {
+    return `${store}: last chance, your ${off} off code ${lead.code} ends tomorrow. Shop or stop texts: ${link}`;
+  }
+  return `${store}: your ${off} off code is ${lead.code}. Use it on your first order. Shop or stop texts: ${link}`;
+}
+
+/** A buyer who orders stops getting lead messages, whether or not they used the code. */
+function markLeadOrdered(customer, phone, orderId) {
+  const p = normalizeGhanaPhone(phone || '');
+  if (!p || !Array.isArray(customer.leads)) return;
+  for (const lead of customer.leads) {
+    if (lead.phone === p && lead.status === 'new') {
+      lead.status = 'ordered';
+      lead.orderedAt = new Date().toISOString();
+      lead.orderId = orderId;
+    }
+  }
+}
+
+function summarizeLeads(customer) {
+  const leads = Array.isArray(customer?.leads) ? customer.leads : [];
+  const ordered = leads.filter((l) => l.status === 'ordered').length;
+  const since7d = Date.now() - 7 * 86400000;
+  return {
+    total: leads.length,
+    last7d: leads.filter((l) => new Date(l.createdAt || 0).getTime() >= since7d).length,
+    ordered,
+    waiting: leads.filter(leadIsLive).length,
+    stopped: leads.filter((l) => l.optedOut).length,
+    conversionRate: leads.length > 0 ? Number((ordered / leads.length).toFixed(3)) : null,
   };
 }
 
@@ -1907,7 +1990,127 @@ app.get('/api/funnels/:slug', (req, res) => {
       const { ordersList, ...publicFunnel } = customer.funnel || {};
       return publicFunnel;
     })(),
+    leadOffer: (() => {
+      const lc = getLeadCaptureSettings(customer);
+      return lc.enabled ? { discountGhs: lc.discountGhs } : null;
+    })(),
   });
+});
+
+// Lead capture: phone number in exchange for a first-order discount code
+app.post('/api/funnels/:slug/capture', async (req, res) => {
+  const ip = String(req.headers['x-forwarded-for'] || req.ip || 'client').split(',')[0].trim();
+  if (isRateLimited(`capture:${ip}`, 20, 600000)) {
+    return res.status(429).json({ error: 'Too many tries. Please wait a few minutes.' });
+  }
+  const db = readDb();
+  const customer = db.customers.find((c) => c.funnel?.slug === req.params.slug);
+  if (!customer) return res.status(404).json({ error: 'Store not found' });
+  const settings = getLeadCaptureSettings(customer);
+  if (!settings.enabled) return res.status(400).json({ error: 'This store has no offer right now.' });
+
+  const body = req.body || {};
+  if (!body.consent) {
+    return res.status(400).json({ error: 'Please agree to receive texts from this store.' });
+  }
+  const phone = normalizeGhanaPhone(body.phone || '');
+  if (!(phone.length === 12 && phone.startsWith('233'))) {
+    return res.status(400).json({ error: 'Enter a valid Ghana phone number, e.g. 024 123 4567.' });
+  }
+  const name = String(body.name || '').trim().slice(0, 60);
+
+  const orders = Array.isArray(customer.funnel?.ordersList) ? customer.funnel.ordersList : [];
+  if (orders.some((o) => o?.customerPhone && normalizeGhanaPhone(o.customerPhone) === phone)) {
+    return res.status(409).json({ error: 'This number has ordered here before. The code is for first orders.' });
+  }
+
+  if (!Array.isArray(customer.leads)) customer.leads = [];
+  const existing = customer.leads.find((l) => l.phone === phone);
+  if (existing) {
+    if (leadIsLive(existing)) {
+      return res.json({ ok: true, code: existing.code, discountGhs: existing.discountGhs, expiresAt: existing.expiresAt, token: existing.token, smsSent: false, existing: true });
+    }
+    return res.status(409).json({ error: 'This number has already had a welcome code.' });
+  }
+
+  const attr = body.attribution && typeof body.attribution === 'object' ? body.attribution : {};
+  const campaignId = String(attr.b8c || '').trim().slice(0, 60);
+  const campaign = campaignId ? (customer.campaigns || []).find((c) => c.id === campaignId) : null;
+  const now = new Date();
+  const lead = {
+    id: `lead-${now.getTime()}-${randomFrom('abcdefghjkmnpqrstuvwxyz23456789', 4)}`,
+    token: randomFrom('abcdefghjkmnpqrstuvwxyz23456789', 10),
+    phone,
+    name,
+    code: makeLeadCode(customer.leads),
+    discountGhs: settings.discountGhs,
+    status: 'new',
+    optedOut: false,
+    campaignId: campaign ? campaign.id : undefined,
+    source: campaign ? `Meta ad: ${campaign.name}` : 'Store visit',
+    createdAt: now.toISOString(),
+    expiresAt: new Date(now.getTime() + LEAD_CODE_DAYS * 86400000).toISOString(),
+    sms: {},
+  };
+
+  // The code shows on screen either way; the SMS is sent if the seller's wallet covers it
+  let smsSent = false;
+  if (chargeSmsFromWallet(customer, 1, `Welcome code SMS (${lead.code})`)) {
+    lead.sms.day0 = now.toISOString();
+    smsSent = true;
+  }
+  customer.leads.unshift(lead);
+  customer.leads = customer.leads.slice(0, LEADS_MAX_PER_STORE);
+  await saveDb(db);
+
+  if (smsSent) {
+    sendGhanaSms(phone, leadSmsText(customer, lead, 'day0')).catch((err) =>
+      console.warn('[Lead SMS Notice]:', err?.message || err)
+    );
+  }
+  // Reported to Meta as a sign-up, separate from orders, so ads keep learning from real orders
+  sendMetaConversionEvent(customer, {
+    eventName: 'CompleteRegistration',
+    eventId: lead.id,
+    customerPhone: phone,
+    customerName: name,
+    externalId: phone,
+    fbc: String(attr.fbc || '').slice(0, 200) || undefined,
+    fbp: String(attr.fbp || '').slice(0, 200) || undefined,
+    sourceUrl: String(attr.landingUrl || '').slice(0, 500) || undefined,
+    clientIp: ip,
+    userAgent: String(req.headers['user-agent'] || '').slice(0, 400) || undefined,
+  }).catch((err) => console.error('[CAPI Lead Capture Error]:', err?.message || err));
+
+  res.json({ ok: true, code: lead.code, discountGhs: lead.discountGhs, expiresAt: lead.expiresAt, token: lead.token, eventId: lead.id, smsSent });
+});
+
+// Opened from an SMS link: returns the buyer's code so the store can apply it
+app.get('/api/funnels/:slug/lead-link/:token', (req, res) => {
+  const db = readDb();
+  const customer = db.customers.find((c) => c.funnel?.slug === req.params.slug);
+  const lead = (customer?.leads || []).find((l) => l.token === req.params.token);
+  if (!lead) return res.status(404).json({ error: 'Link not found' });
+  res.json({
+    code: lead.code,
+    discountGhs: lead.discountGhs,
+    expiresAt: lead.expiresAt,
+    usable: leadIsLive(lead),
+    optedOut: Boolean(lead.optedOut),
+  });
+});
+
+app.post('/api/funnels/:slug/stop/:token', async (req, res) => {
+  const db = readDb();
+  const customer = db.customers.find((c) => c.funnel?.slug === req.params.slug);
+  const lead = (customer?.leads || []).find((l) => l.token === req.params.token);
+  if (!lead) return res.status(404).json({ error: 'Link not found' });
+  if (!lead.optedOut) {
+    lead.optedOut = true;
+    lead.optedOutAt = new Date().toISOString();
+    await saveDb(db);
+  }
+  res.json({ ok: true });
 });
 
 app.post('/api/funnels/:slug/lead', (req, res) => {
@@ -1956,6 +2159,7 @@ app.post('/api/funnels/:slug/order', (req, res) => {
     ref,
     orderMode,
     attribution,
+    discountCode,
   } = req.body || {};
 
   // Which ad brought this buyer: b8c is added to every Base 8 ad link, fbc/fbp come from Meta
@@ -1972,6 +2176,19 @@ app.post('/api/funnels/:slug/order', (req, res) => {
     amount = items.reduce((sum, item) => sum + Number(item.line_total || (item.quantity * item.unit_price) || 0), 0);
   } else {
     amount = Number(priceGhs || db.customers[idx].funnel.priceGhs || 250);
+  }
+
+  // Welcome code from lead capture: single use, at most half the order
+  let usedLead = null;
+  let discountGhs = 0;
+  const codeIn = String(discountCode || '').trim().toUpperCase();
+  if (codeIn) {
+    usedLead = (db.customers[idx].leads || []).find((l) => l.code === codeIn);
+    if (!usedLead || !leadIsLive(usedLead)) {
+      return res.status(400).json({ error: 'That code is not valid or has already been used. Remove it to order.' });
+    }
+    discountGhs = Number(Math.min(Number(usedLead.discountGhs || 0), amount / 2).toFixed(2));
+    amount = Number((amount - discountGhs).toFixed(2));
   }
 
   db.customers[idx].funnel.leadsCount = Number(db.customers[idx].funnel.leadsCount || 0) + 1;
@@ -2014,6 +2231,7 @@ app.post('/api/funnels/:slug/order', (req, res) => {
       : String(productName || db.customers[idx].funnel.headline || 'Store Item').trim(),
     totalPieces: Array.isArray(items) ? items.reduce((s, i) => s + Number(i.quantity || 1), 0) : 1,
     amountGhs: amount,
+    ...(usedLead ? { discountCode: usedLead.code, discountGhs } : {}),
     source: sourceName,
     orderStatus: 'pending',
     paymentStatus: 'unpaid',
@@ -2035,6 +2253,13 @@ app.post('/api/funnels/:slug/order', (req, res) => {
   }
 
   db.customers[idx].funnel.ordersList.unshift(newOrder);
+  if (usedLead) {
+    usedLead.status = 'ordered';
+    usedLead.orderedAt = newOrder.createdAt;
+    usedLead.orderId = newOrder.id;
+    usedLead.usedCode = true;
+  }
+  markLeadOrdered(db.customers[idx], customerPhone, newOrder.id);
   writeDb(db);
 
   // Instant Seller SMS Alert via SailUp (non-blocking) so seller contacts buyer within 5 mins
@@ -2046,7 +2271,7 @@ app.post('/api/funnels/:slug/order', (req, res) => {
       : String(productName || db.customers[idx].funnel?.headline || 'Store Item').trim();
     const smsText = orderMode === 'express_offer'
       ? `NEW EXPRESS ORDER (${orderCode}): Buyer ${buyerPhoneClean} wants ${itemSummary} (GHS ${amount}). Message or call them on WhatsApp within 5 mins!`
-      : `NEW BASE8 ORDER (${orderCode}): ${newOrder.customerName} (${buyerPhoneClean}) ordered ${itemSummary} - GHS ${amount}.`;
+      : `NEW BASE8 ORDER (${orderCode}): ${newOrder.customerName} (${buyerPhoneClean}) ordered ${itemSummary} - GHS ${amount}${usedLead ? ` after GHS ${discountGhs} code ${usedLead.code}` : ''}.`;
     sendGhanaSms(sellerPhone, smsText).catch((err) => {
       console.error('[Seller Order SMS Error]:', err?.message || err);
     });
@@ -2233,8 +2458,47 @@ app.patch('/api/customers/:id/growth-settings', async (req, res) => {
   if (body.productCostGhs !== undefined) next.productCostGhs = Math.max(0, Number(body.productCostGhs) || 0);
   if (body.deliveryCostGhs !== undefined) next.deliveryCostGhs = Math.max(0, Number(body.deliveryCostGhs) || 0);
   db.customers[idx].growthSettings = next;
+  if (body.leadCaptureEnabled !== undefined || body.leadDiscountGhs !== undefined) {
+    const lc = { ...(db.customers[idx].leadCapture || {}) };
+    if (body.leadCaptureEnabled !== undefined) lc.enabled = Boolean(body.leadCaptureEnabled);
+    if (body.leadDiscountGhs !== undefined) lc.discountGhs = Math.min(200, Math.max(1, Math.round(Number(body.leadDiscountGhs) || 10)));
+    db.customers[idx].leadCapture = lc;
+  }
   await saveDb(db);
-  res.json({ growthSettings: getGrowthSettings(db.customers[idx]), customer: sanitizeCustomer(db.customers[idx]) });
+  res.json({
+    growthSettings: getGrowthSettings(db.customers[idx]),
+    leadCapture: getLeadCaptureSettings(db.customers[idx]),
+    customer: sanitizeCustomer(db.customers[idx]),
+  });
+});
+
+app.get('/api/customers/:id/leads', async (req, res) => {
+  const db = readDb();
+  const customer = db.customers.find((c) => c.id === req.params.id);
+  if (!customer) return res.status(404).json({ error: 'Customer not found' });
+  if (!(await requireStoreOwner(req, customer))) {
+    return res.status(403).json({ error: 'Sign in as the store owner to see leads.' });
+  }
+  const leads = (customer.leads || []).slice(0, 50).map((l) => ({
+    id: l.id,
+    phone: l.phone,
+    name: l.name,
+    code: l.code,
+    discountGhs: l.discountGhs,
+    status: leadIsLive(l) ? 'waiting' : l.status === 'ordered' ? 'ordered' : 'expired',
+    usedCode: Boolean(l.usedCode),
+    optedOut: Boolean(l.optedOut),
+    source: l.source,
+    messagesSent: Object.keys(l.sms || {}).length,
+    createdAt: l.createdAt,
+  }));
+  res.json({
+    settings: getLeadCaptureSettings(customer),
+    summary: summarizeLeads(customer),
+    leads,
+    smsPriceGhs: SMS_PRICE_GHS,
+    walletBalance: Number(customer.walletBalance || 0),
+  });
 });
 
 function getBroadcastRecipients(customer, audience) {
@@ -2246,6 +2510,12 @@ function getBroadcastRecipients(customer, audience) {
     if (audience === 'delivered' && !isDelivered(o)) continue;
     const p = normalizeGhanaPhone(o.customerPhone);
     if (p.length === 12 && p.startsWith('233')) phones.add(p);
+  }
+  if (audience === 'all') {
+    // People who asked for texts through lead capture, unless they stopped them
+    for (const l of customer?.leads || []) {
+      if (l?.phone && !l.optedOut) phones.add(l.phone);
+    }
   }
   return [...phones];
 }
@@ -2364,6 +2634,35 @@ async function runOrderFollowUps() {
 }
 
 /**
+ * Lead follow-up: day 2 reminder and day 5 last call for leads who have not ordered or stopped
+ * texts. Each message is sent once, inside its own window, and only 08:00–20:00 Ghana time.
+ */
+async function runLeadFollowUps() {
+  const hourGh = new Date().getUTCHours();
+  if (hourGh < 8 || hourGh >= 20) return;
+  const db = readDb();
+  let changed = false;
+  for (const customer of db.customers) {
+    if (!getLeadCaptureSettings(customer).enabled) continue;
+    for (const lead of customer.leads || []) {
+      if (!leadIsLive(lead) || lead.optedOut) continue;
+      const ageDays = (Date.now() - new Date(lead.createdAt || 0).getTime()) / 86400000;
+      let step = '';
+      if (ageDays >= 5 && ageDays < LEAD_CODE_DAYS && !lead.sms?.day5) step = 'day5';
+      else if (ageDays >= 2 && ageDays < 4 && !lead.sms?.day2) step = 'day2';
+      if (!step) continue;
+      if (!chargeSmsFromWallet(customer, 1, `Lead follow-up SMS (${lead.code})`)) break;
+      lead.sms = { ...(lead.sms || {}), [step]: new Date().toISOString() };
+      changed = true;
+      sendGhanaSms(lead.phone, leadSmsText(customer, lead, step)).catch((err) =>
+        console.warn('[Lead Follow-up SMS Notice]:', err?.message || err)
+      );
+    }
+  }
+  if (changed) await saveDb(db);
+}
+
+/**
  * Auto-rules, run hourly for campaigns live on Meta:
  * 1. Weak creatives: when every ad has at least 1,500 impressions, pause ads whose click-through
  *    rate is under half of the best ad's (at least one ad always keeps running).
@@ -2454,6 +2753,7 @@ async function runAutoRules() {
 
 if (String(process.env.DISABLE_GROWTH_JOBS || '').toLowerCase() !== 'true') {
   setInterval(() => runOrderFollowUps().catch((e) => console.warn('[Follow-up Job]:', e.message)), 15 * 60 * 1000);
+  setInterval(() => runLeadFollowUps().catch((e) => console.warn('[Lead Follow-up Job]:', e.message)), 30 * 60 * 1000);
   setInterval(() => runAutoRules().catch((e) => console.warn('[Auto-rules Job]:', e.message)), 60 * 60 * 1000);
 }
 

@@ -16,6 +16,7 @@ import {
   Phone,
   Plus,
   Ruler,
+  Gift,
   Search,
   ShieldCheck,
   ShoppingBag,
@@ -48,6 +49,43 @@ function injectMetaPixel(pixelId) {
   })(window, document, 'script', 'https://connect.facebook.net/en_US/fbevents.js');
   window.fbq('init', pixelId);
   window.fbq('track', 'PageView');
+}
+
+// Welcome code from lead capture, kept on this phone so checkout can apply it
+function readSavedLead(slug) {
+  try {
+    const saved = JSON.parse(localStorage.getItem(`b8_lead_${slug}`) || 'null');
+    if (saved?.code && new Date(saved.expiresAt || 0).getTime() > Date.now()) return saved;
+  } catch {
+    // storage unavailable
+  }
+  return null;
+}
+
+function writeSavedLead(slug, lead) {
+  try {
+    if (lead) localStorage.setItem(`b8_lead_${slug}`, JSON.stringify(lead));
+    else localStorage.removeItem(`b8_lead_${slug}`);
+  } catch {
+    // storage unavailable
+  }
+}
+
+const CAPTURE_DISMISS_DAYS = 3;
+
+// "₵15" rather than "₵15.00" for offer amounts
+function formatOff(amount) {
+  const n = Number(amount || 0);
+  return Number.isInteger(n) ? `₵${n}` : formatGhs(n);
+}
+
+function captureDismissedRecently(slug) {
+  try {
+    const at = Number(localStorage.getItem(`b8_lead_dismiss_${slug}`) || 0);
+    return Date.now() - at < CAPTURE_DISMISS_DAYS * 86400000;
+  } catch {
+    return false;
+  }
 }
 
 const DEFAULT_DELIVERY_DESTINATIONS = [
@@ -106,6 +144,62 @@ export default function PublicFunnel({ slug, refCode }) {
   const [checkoutOpen, setCheckoutOpen] = useState(false);
   const [trackOpen, setTrackOpen] = useState(false);
   const [toast, setToast] = useState(null);
+
+  // Lead capture
+  const [savedLead, setSavedLead] = useState(() => readSavedLead(slug));
+  const [captureOpen, setCaptureOpen] = useState(false);
+  const [captureBarVisible, setCaptureBarVisible] = useState(false);
+  const [smsLink, setSmsLink] = useState(null); // { token, optedOut } when opened from a texted link
+  const leadOffer = data?.leadOffer || null;
+
+  useEffect(() => {
+    // Opened from a texted link (?l=token): apply that buyer's code and offer a way to stop texts
+    const token = new URLSearchParams(window.location.search).get('l');
+    if (!token) return;
+    apiFetch(`/api/funnels/${encodeURIComponent(slug)}/lead-link/${encodeURIComponent(token)}`)
+      .then((res) => {
+        setSmsLink({ token, optedOut: Boolean(res.optedOut) });
+        if (res.usable) {
+          const lead = { code: res.code, discountGhs: res.discountGhs, expiresAt: res.expiresAt };
+          writeSavedLead(slug, lead);
+          setSavedLead(lead);
+        }
+      })
+      .catch(() => {});
+  }, [slug]);
+
+  useEffect(() => {
+    // Offer the code after 15 seconds of browsing, unless they already have one or said no lately
+    if (!leadOffer || savedLead || captureDismissedRecently(slug)) return undefined;
+    const timer = window.setTimeout(() => setCaptureBarVisible(true), 15000);
+    return () => window.clearTimeout(timer);
+  }, [leadOffer, savedLead, slug]);
+
+  const dismissCaptureBar = () => {
+    setCaptureBarVisible(false);
+    try {
+      localStorage.setItem(`b8_lead_dismiss_${slug}`, String(Date.now()));
+    } catch {
+      // storage unavailable
+    }
+  };
+
+  const handleLeadCaptured = (lead) => {
+    writeSavedLead(slug, lead);
+    setSavedLead(lead);
+    setCaptureBarVisible(false);
+  };
+
+  const handleStopTexts = async () => {
+    if (!smsLink?.token) return;
+    try {
+      await apiFetch(`/api/funnels/${encodeURIComponent(slug)}/stop/${encodeURIComponent(smsLink.token)}`, { method: 'POST' });
+      setSmsLink({ ...smsLink, optedOut: true });
+      showToast('Done. You will not get more texts from this store.');
+    } catch {
+      showToast('Could not stop texts right now. Please try again.');
+    }
+  };
 
   useEffect(() => {
     try {
@@ -349,6 +443,34 @@ export default function PublicFunnel({ slug, refCode }) {
           </div>
         </div>
       </header>
+
+      {(savedLead || smsLink) && (
+        <div className="border-b border-[#EAE1E4] bg-[#FFF7F0]">
+          <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-x-3 gap-y-1 px-3.5 py-2 text-xs text-[#5B0B21] sm:px-6">
+            {savedLead ? (
+              <span className="inline-flex items-center gap-1.5 font-semibold">
+                <Gift className="h-3.5 w-3.5 shrink-0" />
+                Your {formatOff(savedLead.discountGhs)} off code <span className="font-mono font-black">{savedLead.code}</span> is applied at checkout
+              </span>
+            ) : (
+              <span className="font-semibold">Welcome back</span>
+            )}
+            {smsLink && (
+              smsLink.optedOut ? (
+                <span className="text-[11px] text-[#7A6B70]">Texts stopped</span>
+              ) : (
+                <button
+                  type="button"
+                  onClick={handleStopTexts}
+                  className="min-h-9 cursor-pointer text-[11px] font-semibold text-[#7A6B70] underline hover:text-[#5B0B21]"
+                >
+                  Stop texts from this store
+                </button>
+              )
+            )}
+          </div>
+        </div>
+      )}
 
       {/* 2. Signature Boutique Hero Banner */}
       <section className="mx-auto w-full max-w-6xl px-3.5 pt-3.5 sm:px-6 sm:pt-6">
@@ -603,6 +725,38 @@ export default function PublicFunnel({ slug, refCode }) {
         )}
       </main>
 
+      {/* Lead capture offer: only while the bag is empty, so it never covers checkout */}
+      {leadOffer && captureBarVisible && !savedLead && totalCartPieces === 0 && (
+        <div className="fixed inset-x-3 bottom-3 z-30 sm:inset-x-auto sm:right-5 sm:bottom-5 sm:w-[360px]">
+          <div className="flex items-center gap-3 rounded-2xl border border-[#E6DCE0] bg-white p-3 shadow-xl">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#FFF0E6] text-[#EA6422]">
+              <Gift className="h-5 w-5" />
+            </div>
+            <div className="min-w-0 flex-1">
+              <div className="text-sm font-extrabold leading-snug text-[#1D1417]">
+                Get {formatOff(leadOffer.discountGhs)} off your first order
+              </div>
+              <div className="text-[11px] text-[#7A6B70]">We text you the code</div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setCaptureOpen(true)}
+              className="elite-gradient h-10 shrink-0 cursor-pointer rounded-xl px-3.5 text-xs font-extrabold text-white shadow-xs hover:opacity-95"
+            >
+              Get code
+            </button>
+            <button
+              type="button"
+              onClick={dismissCaptureBar}
+              aria-label="No thanks"
+              className="flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-full text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* 4. Mobile Sticky Bottom Cart Checkout Bar */}
       {totalCartPieces > 0 && (
         <div className="fixed inset-x-0 bottom-0 z-30 border-t border-[#E6DCE0] bg-white/95 p-3 shadow-lg backdrop-blur-md sm:hidden">
@@ -691,12 +845,29 @@ export default function PublicFunnel({ slug, refCode }) {
         items={cart}
         onUpdateQty={handleUpdateQty}
         onRemoveItem={handleRemoveItem}
-        onOrderPlaced={() => setCart([])}
+        onOrderPlaced={(order) => {
+          setCart([]);
+          if (order?.discountCode) {
+            writeSavedLead(slug, null);
+            setSavedLead(null);
+          }
+        }}
         funnelSlug={slug}
         refCode={refCode}
         whatsappNumber={whatsappNumber}
         storeName={storeName}
+        savedLead={savedLead}
       />
+
+      {captureOpen && leadOffer && (
+        <LeadCaptureModal
+          slug={slug}
+          storeName={storeName}
+          discountGhs={leadOffer.discountGhs}
+          onClose={() => setCaptureOpen(false)}
+          onCaptured={handleLeadCaptured}
+        />
+      )}
 
       {/* 8. Track Order Modal */}
       <TrackOrderModal
@@ -920,6 +1091,148 @@ function ProductModal({ product, onClose, onAddToBag, onOrderNow }) {
   );
 }
 
+// ─── LEAD CAPTURE MODAL: phone number for a first-order code ─────────────────────────
+function LeadCaptureModal({ slug, storeName, discountGhs, onClose, onCaptured }) {
+  const [phone, setPhone] = useState('');
+  const [name, setName] = useState('');
+  const [consent, setConsent] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState('');
+  const [result, setResult] = useState(null);
+
+  const handleSubmit = async (e) => {
+    e.preventDefault();
+    if (!consent) {
+      setError('Tick the box so the store can text you the code.');
+      return;
+    }
+    setSubmitting(true);
+    setError('');
+    try {
+      const res = await apiFetch(`/api/funnels/${encodeURIComponent(slug)}/capture`, {
+        method: 'POST',
+        body: JSON.stringify({ phone, name, consent: true, attribution: getAttribution(slug) }),
+      });
+      if (window.fbq && res.eventId) {
+        window.fbq('track', 'CompleteRegistration', {}, { eventID: res.eventId });
+      }
+      const lead = { code: res.code, discountGhs: res.discountGhs, expiresAt: res.expiresAt };
+      setResult({ ...lead, smsSent: res.smsSent, existing: res.existing });
+      onCaptured(lead);
+    } catch (err) {
+      setError(err.message || 'Could not get your code. Please try again.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const expiresLabel = result?.expiresAt
+    ? new Date(result.expiresAt).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' })
+    : '';
+
+  return (
+    <div className="fixed inset-0 z-50 flex items-start sm:items-center justify-center overflow-y-auto p-4 bg-slate-950/60 backdrop-blur-xs">
+      <div className="bg-white rounded-3xl border border-slate-200 shadow-2xl w-full max-w-sm my-8 overflow-hidden">
+        <div className="p-4 border-b border-slate-100 flex items-center justify-between bg-[#FAF8F6]">
+          <div className="flex items-center gap-2">
+            <Gift className="w-4 h-4 text-[#5B0B21]" />
+            <h3 className="text-sm font-extrabold text-[#1D1417]">
+              {result ? 'Your code is ready' : `${formatOff(discountGhs)} off your first order`}
+            </h3>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close"
+            className="w-9 h-9 flex items-center justify-center rounded-full text-slate-400 hover:text-slate-700 hover:bg-slate-200/50 cursor-pointer"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        {result ? (
+          <div className="p-5 text-center space-y-4">
+            <div className="rounded-2xl border border-dashed border-[#5B0B21]/40 bg-[#FFF7F0] p-4">
+              <div className="text-[11px] font-semibold text-[#7A6B70]">{formatOff(result.discountGhs)} off code</div>
+              <div className="mt-1 font-mono text-2xl font-black tracking-widest text-[#5B0B21]">{result.code}</div>
+              {expiresLabel && <div className="mt-1 text-[11px] text-[#7A6B70]">Use it by {expiresLabel}</div>}
+            </div>
+            <p className="text-xs text-slate-600">
+              {result.existing
+                ? 'You already have this code. It is saved and applied at checkout.'
+                : result.smsSent
+                  ? 'We have also texted it to you. It is saved and applied at checkout.'
+                  : 'It is saved and applied at checkout. Keep a note of it too.'}
+            </p>
+            <button
+              type="button"
+              onClick={onClose}
+              className="elite-gradient w-full py-3 rounded-2xl text-sm font-extrabold text-white shadow-xs hover:opacity-95 cursor-pointer"
+            >
+              Start shopping
+            </button>
+          </div>
+        ) : (
+          <form onSubmit={handleSubmit} className="p-5 space-y-3">
+            <p className="text-xs text-slate-600">
+              Leave your number and {storeName} will text you a {formatOff(discountGhs)} off code for your first order.
+            </p>
+            <div>
+              <label htmlFor="b8-lead-phone" className="block text-[11px] font-semibold text-slate-700 mb-1">
+                Phone or WhatsApp number
+              </label>
+              <input
+                id="b8-lead-phone"
+                type="tel"
+                required
+                inputMode="tel"
+                autoComplete="tel"
+                placeholder="e.g. 0241234567"
+                value={phone}
+                onChange={(e) => setPhone(e.target.value)}
+                className="w-full text-xs px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white font-mono focus:outline-none focus:border-[#5B0B21]"
+              />
+            </div>
+            <div>
+              <label htmlFor="b8-lead-name" className="block text-[11px] font-semibold text-slate-700 mb-1">
+                First name (optional)
+              </label>
+              <input
+                id="b8-lead-name"
+                type="text"
+                autoComplete="given-name"
+                placeholder="e.g. Ama"
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                className="w-full text-xs px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white focus:outline-none focus:border-[#5B0B21]"
+              />
+            </div>
+            <label className="flex items-start gap-2 text-[11px] text-slate-600 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={consent}
+                onChange={(e) => setConsent(e.target.checked)}
+                className="mt-0.5 h-4 w-4 shrink-0 accent-[#5B0B21]"
+              />
+              <span>Text me the code and offers from {storeName}. I can stop texts anytime with the link in each message.</span>
+            </label>
+            {error && (
+              <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-xs text-red-700">{error}</div>
+            )}
+            <button
+              type="submit"
+              disabled={submitting}
+              className="elite-gradient w-full py-3 rounded-2xl text-sm font-extrabold text-white shadow-xs hover:opacity-95 disabled:opacity-50 cursor-pointer"
+            >
+              {submitting ? 'Getting your code...' : 'Text me my code'}
+            </button>
+          </form>
+        )}
+      </div>
+    </div>
+  );
+}
+
 // ─── CHECKOUT & WHATSAPP MODAL (from oben CheckoutModal) ─────────────────────────
 function CheckoutModal({
   open,
@@ -932,6 +1245,7 @@ function CheckoutModal({
   refCode,
   whatsappNumber,
   storeName,
+  savedLead,
 }) {
   const [customerName, setCustomerName] = useState('');
   const [customerPhone, setCustomerPhone] = useState('');
@@ -944,11 +1258,25 @@ function CheckoutModal({
   const [submitError, setSubmitError] = useState(null);
   const [confirmedOrder, setConfirmedOrder] = useState(null);
   const [copiedCode, setCopiedCode] = useState(false);
+  const [discountCode, setDiscountCode] = useState('');
+  // The bag is emptied once the order is placed, so keep what was ordered for the WhatsApp message
+  const [orderedItems, setOrderedItems] = useState([]);
+
+  useEffect(() => {
+    if (open && savedLead?.code) setDiscountCode((prev) => prev || savedLead.code);
+  }, [open, savedLead]);
 
   if (!open) return null;
 
   const totalPieces = items.reduce((sum, i) => sum + i.quantity, 0);
-  const totalAmount = items.reduce((sum, i) => sum + i.line_total, 0);
+  const subtotalAmount = items.reduce((sum, i) => sum + i.line_total, 0);
+  const codeEntered = discountCode.trim().toUpperCase();
+  // The server checks every code; a saved code's amount is known here, so show it now
+  const knownDiscount =
+    codeEntered && savedLead?.code === codeEntered
+      ? Math.min(Number(savedLead.discountGhs || 0), subtotalAmount / 2)
+      : 0;
+  const totalAmount = confirmedOrder ? Number(confirmedOrder.amountGhs ?? subtotalAmount) : subtotalAmount - knownDiscount;
 
   const handleSubmit = async (e) => {
     e.preventDefault();
@@ -975,16 +1303,18 @@ function CheckoutModal({
           priceGhs: totalAmount,
           ref: refCode || '',
           attribution: getAttribution(funnelSlug),
+          discountCode: codeEntered || undefined,
         }),
       });
 
       // Same event id as the server-side event, so Meta counts this order once
       if (window.fbq && res.order?.id) {
-        window.fbq('track', 'Lead', { value: totalAmount, currency: 'GHS' }, { eventID: res.order.id });
+        window.fbq('track', 'Lead', { value: Number(res.order.amountGhs ?? totalAmount), currency: 'GHS' }, { eventID: res.order.id });
       }
 
+      setOrderedItems(items);
       setConfirmedOrder(res.order);
-      onOrderPlaced();
+      onOrderPlaced(res.order);
     } catch (err) {
       setSubmitError(err.message || 'Could not place order. Please try again.');
     } finally {
@@ -994,6 +1324,8 @@ function CheckoutModal({
 
   const buildWhatsappUrl = () => {
     if (!confirmedOrder) return '#';
+    const sentItems = orderedItems.length > 0 ? orderedItems : items;
+    const sentPieces = sentItems.reduce((sum, i) => sum + i.quantity, 0);
     const lines = [
       `*NEW BOUTIQUE ORDER* — ${storeName}`,
       `Order Code: *${confirmedOrder.orderCode || confirmedOrder.id}*`,
@@ -1002,12 +1334,15 @@ function CheckoutModal({
       `Hostel / Drop: ${confirmedOrder.location}${roomNumber ? ` (Room ${roomNumber})` : ''}`,
       `Payment: ${paymentMethod}`,
       ``,
-      `*Items Ordered (${totalPieces} pcs):*`,
-      ...items.map(
+      `*Items Ordered (${sentPieces} pcs):*`,
+      ...sentItems.map(
         (i, idx) =>
           `${idx + 1}. ${i.product_name} (${i.color}, Size ${i.size}) x${i.quantity} = ₵${i.line_total}`
       ),
       ``,
+      ...(confirmedOrder.discountCode
+        ? [`Code ${confirmedOrder.discountCode}: -₵${Number(confirmedOrder.discountGhs || 0).toFixed(2)}`]
+        : []),
       `*TOTAL: ₵${totalAmount.toFixed(2)}*`,
     ];
     if (specsNote) lines.push(`Note: ${specsNote}`);
@@ -1249,6 +1584,40 @@ function CheckoutModal({
                 </div>
               </div>
 
+              {/* Welcome code */}
+              <div>
+                <label htmlFor="b8-discount-code" className="block text-[11px] font-semibold text-slate-700 mb-1">
+                  Discount code (optional)
+                </label>
+                <div className="flex items-center gap-2">
+                  <input
+                    id="b8-discount-code"
+                    type="text"
+                    autoComplete="off"
+                    placeholder="e.g. K7Q2MX"
+                    value={discountCode}
+                    onChange={(e) => setDiscountCode(e.target.value.toUpperCase())}
+                    className="w-full text-xs px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white font-mono uppercase focus:outline-none focus:border-[#5B0B21]"
+                  />
+                  {discountCode && (
+                    <button
+                      type="button"
+                      onClick={() => setDiscountCode('')}
+                      className="shrink-0 h-9 px-3 rounded-xl text-[11px] font-semibold text-slate-500 hover:text-slate-800 hover:bg-slate-100 cursor-pointer"
+                    >
+                      Remove
+                    </button>
+                  )}
+                </div>
+                {knownDiscount > 0 ? (
+                  <p className="mt-1 text-[11px] font-semibold text-emerald-700">
+                    {formatGhs(knownDiscount)} off applied
+                  </p>
+                ) : codeEntered ? (
+                  <p className="mt-1 text-[11px] text-slate-500">We check the code when you place your order.</p>
+                ) : null}
+              </div>
+
               {submitError && (
                 <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-xs text-red-700">
                   {submitError}
@@ -1263,6 +1632,11 @@ function CheckoutModal({
                 <span className="text-base font-black text-[#5B0B21] font-mono">
                   {formatGhs(totalAmount)}
                 </span>
+                {knownDiscount > 0 && (
+                  <span className="block text-[10px] text-slate-400 line-through font-mono">
+                    {formatGhs(subtotalAmount)}
+                  </span>
+                )}
               </div>
               <button
                 type="submit"
