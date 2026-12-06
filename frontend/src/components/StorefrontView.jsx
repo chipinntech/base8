@@ -661,26 +661,43 @@ export default function StorefrontView({
       {/* TOP COMMAND BAR */}
       {/* ========================================================================= */}
       <div className="bg-white rounded-xl border border-slate-200/90 px-4 py-2.5 shadow-xs flex flex-wrap items-center justify-between gap-3">
-        {/* Left: Main Tabs (or standalone section title when opened from Products / Orders sidebar) */}
+        {/* Left: Main Tabs (Products & Orders together, OR Webpage & Lead Capture) */}
         {standaloneSection ? (
-          <div className="flex items-center gap-2">
-            {activeTab === 'products' ? (
-              <>
-                <ShoppingBag className="w-4 h-4 text-slate-900" />
-                <span className="text-sm font-bold text-slate-900">Products &amp; Catalogue</span>
-                <span className="text-[10px] px-2 py-0.5 rounded-full font-bold bg-slate-100 text-slate-700">
-                  {products.length}
-                </span>
-              </>
-            ) : (
-              <>
-                <Truck className="w-4 h-4 text-slate-900" />
-                <span className="text-sm font-bold text-slate-900">Live Orders</span>
-                <span className="text-[10px] px-2 py-0.5 rounded-full font-bold bg-emerald-100 text-emerald-800">
-                  {orders.length}
-                </span>
-              </>
-            )}
+          <div className="grid grid-cols-2 sm:flex w-full sm:w-auto items-center gap-1 p-0.5 bg-slate-100 rounded-lg">
+            <button
+              type="button"
+              onClick={() => setActiveTab('products')}
+              className={`inline-flex items-center justify-center gap-1 sm:gap-1.5 px-1.5 sm:px-3.5 py-1.5 text-[11px] sm:text-xs font-bold rounded-md transition-all cursor-pointer ${
+                activeTab === 'products'
+                  ? 'bg-slate-900 text-white shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/50'
+              }`}
+            >
+              <ShoppingBag className="w-3.5 h-3.5" />
+              <span><span className="sm:hidden">Products</span><span className="hidden sm:inline">Products &amp; Catalogue</span></span>
+              <span className="text-[10px] px-1.5 py-0.2 rounded-full font-bold bg-slate-200 text-slate-700">
+                {products.length}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setActiveTab('orders');
+                handleRefreshOrders();
+              }}
+              className={`inline-flex items-center justify-center gap-1 sm:gap-1.5 px-1.5 sm:px-3.5 py-1.5 text-[11px] sm:text-xs font-bold rounded-md transition-all cursor-pointer ${
+                activeTab === 'orders'
+                  ? 'bg-slate-900 text-white shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/50'
+              }`}
+            >
+              <Truck className="w-3.5 h-3.5" />
+              <span><span className="sm:hidden">Orders</span><span className="hidden sm:inline">Live Orders</span></span>
+              <span className="text-[10px] px-1.5 py-0.2 rounded-full font-bold bg-emerald-100 text-emerald-800">
+                {orders.length}
+              </span>
+            </button>
           </div>
         ) : (
           <div className="grid grid-cols-2 sm:flex w-full sm:w-auto items-center gap-1 p-0.5 bg-slate-100 rounded-lg">
