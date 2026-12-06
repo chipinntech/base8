@@ -2353,7 +2353,12 @@ app.get('/api/funnels/:slug/lead-link/:token', (req, res) => {
   const db = readDb();
   const customer = db.customers.find((c) => c.funnel?.slug === req.params.slug);
   const lead = (customer?.leads || []).find((l) => l.token === req.params.token);
-  if (!lead) return res.status(404).json({ error: 'Link not found' });
+  if (!lead) {
+    // A customer who isn't a lead (texted after a sale or in a group text): only the stop button
+    const contact = customer ? contactByToken(customer, req.params.token) : null;
+    if (!contact) return res.status(404).json({ error: 'Link not found' });
+    return res.json({ code: null, offer: null, expiresAt: null, usable: false, optedOut: Boolean(contact.optedOut) });
+  }
   res.json({
     code: lead.code,
     offer: leadOffer(lead),
@@ -2367,10 +2372,12 @@ app.post('/api/funnels/:slug/stop/:token', async (req, res) => {
   const db = readDb();
   const customer = db.customers.find((c) => c.funnel?.slug === req.params.slug);
   const lead = (customer?.leads || []).find((l) => l.token === req.params.token);
-  if (!lead) return res.status(404).json({ error: 'Link not found' });
-  if (!lead.optedOut) {
-    lead.optedOut = true;
-    lead.optedOutAt = new Date().toISOString();
+  const contact = !lead && customer ? contactByToken(customer, req.params.token) : null;
+  if (!lead && !contact) return res.status(404).json({ error: 'Link not found' });
+  const target = lead || contact;
+  if (!target.optedOut) {
+    target.optedOut = true;
+    target.optedOutAt = new Date().toISOString();
     await saveDb(db);
   }
   res.json({ ok: true });
@@ -2987,6 +2994,7 @@ app.get('/api/customers/:id/leads', async (req, res) => {
     manualSources: LEAD_SOURCES_MANUAL,
     form: getLeadFormSettings(customer),
     nurture: getNurtureSettings(customer),
+    afterSale: getAfterSaleSettings(customer),
     smsPriceGhs: SMS_PRICE_GHS,
     walletBalance: Number(customer.walletBalance || 0),
   });
@@ -3321,7 +3329,7 @@ function getBroadcastRecipients(customer, audience) {
       if (l?.phone && !l.optedOut && l.code && !l.manual) phones.add(l.phone);
     }
   }
-  return [...phones];
+  return [...phones].filter((p) => !isTextOptedOut(customer, p));
 }
 
 const BROADCAST_COOLDOWN_MS = 24 * 60 * 60 * 1000;
@@ -3401,6 +3409,306 @@ app.post('/api/customers/:id/broadcast', async (req, res) => {
 
   res.json({ ok: true, broadcast: record, customer: sanitizeCustomer(customer) });
 });
+
+// ============================================================================
+// TEXT CONTACTS: stop links and texting history for people who are not leads
+// ============================================================================
+// customer.textContacts = { [phone]: { token, optedOut, optedOutAt, lastGroupAt, afterSale: { saleAt, step } } }
+function textContact(customer, phone) {
+  if (!customer.textContacts || typeof customer.textContacts !== 'object') customer.textContacts = {};
+  if (!customer.textContacts[phone]) {
+    customer.textContacts[phone] = { token: `c${randomFrom('abcdefghjkmnpqrstuvwxyz23456789', 11)}` };
+  }
+  return customer.textContacts[phone];
+}
+
+function contactByToken(customer, token) {
+  const all = customer?.textContacts && typeof customer.textContacts === 'object' ? customer.textContacts : {};
+  return Object.values(all).find((c) => c && c.token === token) || null;
+}
+
+function leadByPhone(customer, phone) {
+  return (customer.leads || []).find((l) => l && l.phone === phone) || null;
+}
+
+/** They stopped texts, as a lead or as a customer. */
+function isTextOptedOut(customer, phone) {
+  if (leadByPhone(customer, phone)?.optedOut) return true;
+  return Boolean(customer.textContacts?.[phone]?.optedOut);
+}
+
+/** The stop link for anyone: their lead's link if they are a lead, otherwise a contact link. */
+function stopLinkFor(customer, phone) {
+  const lead = leadByPhone(customer, phone);
+  if (lead?.token) return storeLinkForLead(customer, lead);
+  const origin = String(CLIENT_ORIGIN || '').split(',')[0].trim().replace(/\/+$/, '');
+  return `${origin}/f/${customer.funnel?.slug || ''}?l=${textContact(customer, phone).token}`;
+}
+
+/** Where to send friends: the lead form if it is on, otherwise the store. */
+function referralLink(customer) {
+  const origin = String(CLIENT_ORIGIN || '').split(',')[0].trim().replace(/\/+$/, '');
+  const slug = customer.funnel?.slug || '';
+  return getLeadFormSettings(customer).enabled ? `${origin}/form/${slug}` : `${origin}/f/${slug}`;
+}
+
+/** Fill {name} {store} {phone} {link}. */
+function fillTextBody(customer, name, template) {
+  const store = String(customer.funnel?.storeName || customer.name || 'us').trim().slice(0, 30);
+  const sellerPhone = normalizeGhanaPhone(customer.whatsappNumber || customer.phone || '');
+  const first = String(name || '').trim().split(' ')[0] || 'there';
+  const body = String(template)
+    .replace(/\{name\}/g, first)
+    .replace(/\{store\}/g, store)
+    .replace(/\{phone\}/g, sellerPhone.length === 12 ? `0${sellerPhone.slice(3)}` : 'this number')
+    .replace(/\{link\}/g, referralLink(customer));
+  return body;
+}
+
+/** The filled text plus the person's stop link. */
+function fillTextTemplate(customer, phone, name, template) {
+  return `${fillTextBody(customer, name, template)} Stop texts: ${stopLinkFor(customer, phone)}`;
+}
+
+// ---- Group texts: one message to a whole stage of leads or a group of customers ----
+const GROUP_OPEN_STAGES = ['new', 'contacted', 'qualified', 'visit', 'offer'];
+const GROUP_AUDIENCES = [
+  { id: 'leads_open', label: 'All open leads', group: 'leads' },
+  ...GROUP_OPEN_STAGES.map((st) => ({ id: `leads_${st}`, label: `Leads at ${stageLabel(st)}`, group: 'leads' })),
+  { id: 'leads_lost', label: 'Lost leads', group: 'leads' },
+  { id: 'customers_all', label: 'All customers', group: 'customers' },
+  { id: 'customers_repeat', label: 'Customers who came back', group: 'customers' },
+  { id: 'customers_once', label: 'Customers who bought once', group: 'customers' },
+];
+const GROUP_TEXT_GAP_MS = 24 * 60 * 60 * 1000; // one group text per person per day
+const GROUP_TEXT_MAX = 1000;
+
+/** [{ phone, name, leadId }] for an audience, before opt-outs and the once-a-day rule. */
+function groupMembers(customer, audience) {
+  const out = new Map();
+  if (audience.startsWith('leads_')) {
+    const want = audience.slice(6);
+    for (const l of customer.leads || []) {
+      if (!l?.phone) continue;
+      const st = leadStage(l);
+      const match = want === 'open' ? GROUP_OPEN_STAGES.includes(st) : st === want;
+      if (match && !out.has(l.phone)) out.set(l.phone, { phone: l.phone, name: l.name || '', leadId: l.id });
+    }
+  } else if (audience.startsWith('customers_')) {
+    for (const b of buildBuyers(customer)) {
+      if (!b.phone) continue;
+      if (audience === 'customers_repeat' && b.orders < 2) continue;
+      if (audience === 'customers_once' && b.orders !== 1) continue;
+      out.set(b.phone, { phone: b.phone, name: b.name || '', leadId: b.leadId || '' });
+    }
+  }
+  return [...out.values()];
+}
+
+/** Who will actually get it, and who is skipped (stopped texts, or texted by the store today). */
+function groupRecipients(customer, audience) {
+  const members = groupMembers(customer, audience);
+  const now = Date.now();
+  let stopped = 0;
+  let recent = 0;
+  const send = [];
+  for (const m of members) {
+    if (isTextOptedOut(customer, m.phone)) {
+      stopped += 1;
+      continue;
+    }
+    const last = new Date(customer.textContacts?.[m.phone]?.lastGroupAt || 0).getTime();
+    if (now - last < GROUP_TEXT_GAP_MS) {
+      recent += 1;
+      continue;
+    }
+    send.push(m);
+  }
+  return { send: send.slice(0, GROUP_TEXT_MAX), total: members.length, stopped, recent };
+}
+
+app.get('/api/customers/:id/group-text', async (req, res) => {
+  const db = readDb();
+  const customer = await ownedStoreOr403(req, res, db, 'text your leads and customers');
+  if (!customer) return;
+  res.json({
+    audiences: GROUP_AUDIENCES.map((a) => {
+      const r = groupRecipients(customer, a.id);
+      return { ...a, count: r.send.length, total: r.total };
+    }),
+    history: (customer.groupTexts || []).slice(0, 10),
+    smsPriceGhs: SMS_PRICE_GHS,
+    walletBalance: Number(customer.walletBalance || 0),
+  });
+});
+
+// Send (or with preview: true, only price) one message to a group
+app.post('/api/customers/:id/group-text', async (req, res) => {
+  const db = readDb();
+  const customer = await ownedStoreOr403(req, res, db, 'text your leads and customers');
+  if (!customer) return;
+  const audience = GROUP_AUDIENCES.find((a) => a.id === req.body?.audience);
+  if (!audience) return res.status(400).json({ error: 'Pick who to text.' });
+  const message = String(req.body?.message || '').trim();
+  if (message.length < 10) return res.status(400).json({ error: 'Write a message of at least 10 characters.' });
+  if (message.length > 300) return res.status(400).json({ error: 'Keep the message under 300 characters.' });
+
+  const r = groupRecipients(customer, audience.id);
+  const texts = r.send.map((m) => ({ ...m, text: fillTextTemplate(customer, m.phone, m.name, message) }));
+  const parts = texts.reduce((s, t) => s + smsParts(t.text), 0);
+  const costGhs = Number((SMS_PRICE_GHS * parts).toFixed(2));
+  const summary = {
+    audience: audience.id,
+    label: audience.label,
+    people: texts.length,
+    stopped: r.stopped,
+    recent: r.recent,
+    sms: parts,
+    costGhs,
+    sample: texts[0]?.text || `${fillTextBody(customer, 'Ama', message)} Stop texts: (their link)`,
+    walletBalance: Number(customer.walletBalance || 0),
+  };
+  if (req.body?.preview) return res.json(summary);
+
+  if (texts.length === 0) return res.status(400).json({ error: 'Nobody in this group can be texted right now.' });
+  const hourGh = new Date().getUTCHours();
+  if (hourGh < 7 || hourGh >= 21) return res.status(400).json({ error: 'Group texts go out between 7am and 9pm. Try again in the morning.' });
+  if (!chargeSmsFromWallet(customer, parts, `Group text to ${texts.length} (${audience.label})`)) {
+    return res.status(402).json({ error: `This costs ${formatGhsPlain(costGhs)}. Top up your wallet first.`, code: 'INSUFFICIENT_FUNDS' });
+  }
+
+  const now = new Date().toISOString();
+  for (const t of texts) {
+    textContact(customer, t.phone).lastGroupAt = now;
+    const lead = leadByPhone(customer, t.phone);
+    if (lead) {
+      addLeadActivity(lead, 'sms', `Group text (${audience.label}): ${t.text}`);
+      if (leadStage(lead) === 'new') {
+        lead.stage = 'contacted';
+        addLeadActivity(lead, 'stage', 'New → Contacted');
+      }
+    }
+  }
+  const record = { id: `gt-${Date.now()}`, audience: audience.id, label: audience.label, message, people: texts.length, sms: parts, costGhs, sentAt: now };
+  if (!Array.isArray(customer.groupTexts)) customer.groupTexts = [];
+  customer.groupTexts.unshift(record);
+  customer.groupTexts = customer.groupTexts.slice(0, 50);
+  await saveDb(db);
+
+  (async () => {
+    for (let i = 0; i < texts.length; i += 10) {
+      await Promise.all(
+        texts.slice(i, i + 10).map((t) => sendGhanaSms(t.phone, t.text).catch((err) => console.warn('[Group Text Notice]:', err?.message || err)))
+      );
+    }
+  })();
+
+  res.json({ ...summary, ok: true, record, walletBalance: Number(customer.walletBalance || 0) });
+});
+
+// ---- After a sale: a thank-you, then a referral ask, for orders delivered and leads won ----
+const AFTER_SALE_MAX_STEPS = 3;
+const AFTER_SALE_DEFAULT_STEPS = [
+  { day: 0, text: 'Thank you {name} for buying from {store}! If you need any help, call us on {phone}.' },
+  { day: 7, text: 'Hello {name}, {store} here. We hope you are happy with it. Know someone who needs one? Send them this link: {link} or let them call {phone}.' },
+];
+
+function getAfterSaleSettings(customer) {
+  const a = customer?.afterSale || {};
+  const steps = Array.isArray(a.steps) ? a.steps : AFTER_SALE_DEFAULT_STEPS;
+  return {
+    enabled: Boolean(a.enabled),
+    enabledAt: a.enabledAt || null,
+    steps: steps
+      .slice(0, AFTER_SALE_MAX_STEPS)
+      .map((st) => ({ day: Math.min(90, Math.max(0, Math.round(Number(st?.day) || 0))), text: String(st?.text || '').trim().slice(0, 300) }))
+      .filter((st) => st.text)
+      .sort((a2, b2) => a2.day - b2.day),
+  };
+}
+
+/** Each buyer's latest sale: { phone: { saleAt, name } } from delivered orders and won leads. */
+function latestSales(customer) {
+  const sales = new Map();
+  const add = (phone, at, name) => {
+    if (!phone || !at) return;
+    const prev = sales.get(phone);
+    if (!prev || at > prev.saleAt) sales.set(phone, { saleAt: at, name: name || prev?.name || '' });
+  };
+  for (const o of customer.funnel?.ordersList || []) {
+    if (!o || !isDelivered(o)) continue;
+    const p = normalizeGhanaPhone(o.customerPhone || '');
+    if (p.length !== 12 || p === '233240000000') continue;
+    add(p, String(o.deliveredAt || o.createdAt || ''), String(o.customerName || '').trim());
+  }
+  for (const l of customer.leads || []) {
+    if (l?.phone && leadStage(l) === 'won') add(l.phone, String(l.wonAt || l.updatedAt || ''), l.name);
+  }
+  return sales;
+}
+
+app.patch('/api/customers/:id/after-sale', async (req, res) => {
+  const db = readDb();
+  const customer = await ownedStoreOr403(req, res, db, 'change after-sale texts');
+  if (!customer) return;
+  const body = req.body || {};
+  const next = { ...(customer.afterSale || {}) };
+  if (body.enabled !== undefined) {
+    next.enabled = Boolean(body.enabled);
+    // Only sales from now on: turning it on never texts every past customer at once
+    if (next.enabled) next.enabledAt = new Date().toISOString();
+  }
+  if (body.steps !== undefined) {
+    if (!Array.isArray(body.steps) || body.steps.length === 0) return res.status(400).json({ error: 'Add at least one text.' });
+    if (body.steps.length > AFTER_SALE_MAX_STEPS) return res.status(400).json({ error: `Keep it to ${AFTER_SALE_MAX_STEPS} texts or fewer.` });
+    for (const st of body.steps) {
+      if (!String(st?.text || '').trim()) return res.status(400).json({ error: 'A text is empty.' });
+      if (String(st.text).trim().length > 300) return res.status(400).json({ error: 'Keep each text under 300 characters.' });
+      const d = Number(st?.day);
+      if (!Number.isFinite(d) || d < 0 || d > 90) return res.status(400).json({ error: 'Pick a day from 0 to 90.' });
+    }
+    next.steps = body.steps.map((st) => ({ day: Math.round(Number(st.day)), text: String(st.text).trim() }));
+  }
+  customer.afterSale = next;
+  await saveDb(db);
+  res.json({ afterSale: getAfterSaleSettings(customer) });
+});
+
+/**
+ * After-sale texts: for each sale since the store turned them on, send the steps on their days,
+ * 08:00–20:00 Ghana time. A new sale within 30 days of the last one doesn't start them over.
+ */
+async function runAfterSale() {
+  const hourGh = new Date().getUTCHours();
+  if (hourGh < 8 || hourGh >= 20) return;
+  const db = readDb();
+  let changed = false;
+  for (const customer of db.customers) {
+    const a = getAfterSaleSettings(customer);
+    if (!a.enabled || !a.enabledAt || a.steps.length === 0) continue;
+    for (const [phone, sale] of latestSales(customer)) {
+      if (sale.saleAt < a.enabledAt) continue;
+      const contact = textContact(customer, phone);
+      const prev = contact.afterSale;
+      if (!prev || (sale.saleAt > prev.saleAt && new Date(sale.saleAt) - new Date(prev.saleAt) > 30 * 86400000)) {
+        contact.afterSale = { saleAt: sale.saleAt, step: 0 };
+        changed = true;
+      }
+      const step = contact.afterSale.step || 0;
+      const st = a.steps[step];
+      if (!st || isTextOptedOut(customer, phone)) continue;
+      if (new Date(contact.afterSale.saleAt).getTime() + st.day * 86400000 > Date.now()) continue;
+      const text = fillTextTemplate(customer, phone, sale.name, st.text);
+      if (!chargeSmsFromWallet(customer, smsParts(text), `After-sale text ${step + 1} to ${sale.name || phone}`)) break;
+      contact.afterSale = { ...contact.afterSale, step: step + 1, lastSentAt: new Date().toISOString() };
+      const lead = leadByPhone(customer, phone);
+      if (lead) addLeadActivity(lead, 'sms', `After-sale text ${step + 1} of ${a.steps.length}: ${text}`);
+      changed = true;
+      sendGhanaSms(phone, text).catch((err) => console.warn('[After-sale SMS Notice]:', err?.message || err));
+    }
+  }
+  if (changed) await saveDb(db);
+}
 
 /**
  * Abandoned-order follow-up: when a buyer placed an order but the seller has not confirmed it after
@@ -3627,6 +3935,7 @@ if (String(process.env.DISABLE_GROWTH_JOBS || '').toLowerCase() !== 'true') {
   setInterval(() => runLeadFollowUps().catch((e) => console.warn('[Lead Follow-up Job]:', e.message)), 30 * 60 * 1000);
   setInterval(() => runLeadReminders().catch((e) => console.warn('[Lead Reminder Job]:', e.message)), 30 * 60 * 1000);
   setInterval(() => runLeadNurture().catch((e) => console.warn('[Lead Nurture Job]:', e.message)), 30 * 60 * 1000);
+  setInterval(() => runAfterSale().catch((e) => console.warn('[After-sale Job]:', e.message)), 30 * 60 * 1000);
   setInterval(() => runAutoRules().catch((e) => console.warn('[Auto-rules Job]:', e.message)), 60 * 60 * 1000);
 }
 

@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
   CalendarClock,
+  CheckCircle2,
   ChevronRight,
   Code2,
   Download,
@@ -1250,7 +1251,32 @@ function FormBuilder({ customerId, slug, form, onSaved }) {
 }
 
 // ─── Automatic follow-up texts ───────────────────────────────────────────────────────
-function NurtureCard({ customerId, nurture, smsPriceGhs, onSaved }) {
+// Texts sent on set days: follow-up texts for new leads, and thank-you and referral texts after a sale
+const STEP_CARDS = {
+  nurture: {
+    endpoint: 'lead-nurture',
+    key: 'nurture',
+    title: 'Automatic follow-up texts',
+    intro: 'New leads from the pop-up and form get these texts on these days, until you mark them Won or Lost. You can stop them for one person in their lead.',
+    after: 'after they ask',
+    max: 4,
+    maxDay: 60,
+    vars: '',
+  },
+  afterSale: {
+    endpoint: 'after-sale',
+    key: 'afterSale',
+    title: 'After a sale',
+    intro: 'When an order is marked Delivered & Paid, or you mark a lead Won, the buyer gets these texts. Use them to say thank you and ask for referrals. Only sales from when you turn this on.',
+    after: 'after they buy',
+    max: 3,
+    maxDay: 90,
+    vars: ' {link} becomes your form link (or your store if the form is off), so friends can ask for a call back.',
+  },
+};
+
+function NurtureCard({ customerId, nurture, smsPriceGhs, onSaved, kind = 'nurture' }) {
+  const cfg = STEP_CARDS[kind];
   const toDraft = (n) => (n?.steps || []).map((st) => ({ day: String(st.day), text: st.text }));
   const [draft, setDraft] = useState(() => toDraft(nurture));
   const [saving, setSaving] = useState(false);
@@ -1261,9 +1287,9 @@ function NurtureCard({ customerId, nurture, smsPriceGhs, onSaved }) {
     setSaving(true);
     setError('');
     try {
-      const res = await apiFetch(`/api/customers/${customerId}/lead-nurture`, { method: 'PATCH', body: JSON.stringify(patch) });
-      onSaved(res.nurture);
-      if (patch.steps) setDraft(toDraft(res.nurture));
+      const res = await apiFetch(`/api/customers/${customerId}/${cfg.endpoint}`, { method: 'PATCH', body: JSON.stringify(patch) });
+      onSaved(res[cfg.key]);
+      if (patch.steps) setDraft(toDraft(res[cfg.key]));
     } catch (err) {
       setError(err.message);
     } finally {
@@ -1276,12 +1302,10 @@ function NurtureCard({ customerId, nurture, smsPriceGhs, onSaved }) {
     <div className="bg-white rounded-2xl border border-slate-200/90 p-5 shadow-2xs space-y-4">
       <div className="flex items-start justify-between gap-3">
         <div>
-          <span className="text-xs font-bold text-slate-700 uppercase tracking-wider">Automatic follow-up texts</span>
-          <p className="text-xs text-slate-500 mt-1">
-            New leads from the pop-up and form get these texts on these days, until you mark them Won or Lost. You can stop them for one person in their lead.
-          </p>
+          <span className="text-xs font-bold text-slate-700 uppercase tracking-wider">{cfg.title}</span>
+          <p className="text-xs text-slate-500 mt-1">{cfg.intro}</p>
         </div>
-        <Switch on={nurture.enabled} disabled={saving} label="Automatic texts on or off" onClick={() => save({ enabled: !nurture.enabled })} />
+        <Switch on={nurture.enabled} disabled={saving} label={`${cfg.title} on or off`} onClick={() => save({ enabled: !nurture.enabled })} />
       </div>
 
       <div className="space-y-2">
@@ -1293,14 +1317,14 @@ function NurtureCard({ customerId, nurture, smsPriceGhs, onSaved }) {
                 <input
                   type="number"
                   min="0"
-                  max="60"
+                  max={cfg.maxDay}
                   inputMode="numeric"
                   aria-label={`Day for text ${i + 1}`}
                   value={st.day}
                   onChange={(e) => setStep(i, { day: e.target.value })}
                   className="w-14 text-sm px-2 py-1.5 rounded-lg border border-slate-200 bg-white tabular-nums text-center focus:outline-none focus:border-slate-400"
                 />
-                <span className="font-normal text-slate-400">after they ask</span>
+                <span className="font-normal text-slate-400">{cfg.after}</span>
               </label>
               {draft.length > 1 && (
                 <button
@@ -1323,7 +1347,7 @@ function NurtureCard({ customerId, nurture, smsPriceGhs, onSaved }) {
             />
           </div>
         ))}
-        {draft.length < 4 && (
+        {draft.length < cfg.max && (
           <button
             type="button"
             onClick={() => setDraft((d) => [...d, { day: String(Number(d[d.length - 1]?.day || 0) + 3), text: 'Hello {name}, {store} here. ' }])}
@@ -1334,7 +1358,7 @@ function NurtureCard({ customerId, nurture, smsPriceGhs, onSaved }) {
         )}
       </div>
       <p className="text-[11px] text-slate-500">
-        {'{name}'} becomes their first name, {'{store}'} your store name and {'{phone}'} your number. Each text ends with a stop link and costs about {formatGhs(Number(smsPriceGhs || 0.05) * 2)}.
+        {'{name}'} becomes their first name, {'{store}'} your store name and {'{phone}'} your number.{cfg.vars} Each text ends with a stop link and costs about {formatGhs(Number(smsPriceGhs || 0.05) * 2)}.
       </p>
       {error && <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-xs text-red-700">{error}</div>}
       {changed && (
@@ -1387,6 +1411,251 @@ function LeadRow({ lead, onOpen }) {
       <StagePill stage={lead.stage} />
       <ChevronRight className="h-4 w-4 text-slate-300 shrink-0" />
     </button>
+  );
+}
+
+// ─── Text a group: one message to a stage of leads or a group of customers ───────────
+const GROUP_TEMPLATES = {
+  leads: [
+    ['Still interested?', 'Hello {name}, {store} here. Are you still interested? Call us on {phone} and we will sort you out this week.'],
+    ['This week only', 'Hello {name}, {store} here. This week only we are giving a special price. Call {phone} to book before Friday.'],
+    ['Book a visit', 'Hello {name}, {store} here. We have free slots this week to come and check your place. Call {phone} to pick a day.'],
+  ],
+  customers: [
+    ['Ask for referrals', 'Hello {name}, thank you for buying from {store}. Know someone who needs one? Send them this link: {link}'],
+    ['New stock', 'Hello {name}, {store} here. New stock just arrived. Call {phone} or visit us before it runs out.'],
+    ['Thank you', 'Hello {name}, {store} here. Thank you for being our customer. Call {phone} anytime you need help.'],
+  ],
+};
+
+function GroupTextSheet({ customerId, group, onClose, onSent }) {
+  const [info, setInfo] = useState(null);
+  const [audience, setAudience] = useState(group === 'customers' ? 'customers_all' : 'leads_open');
+  const [message, setMessage] = useState('');
+  const [preview, setPreview] = useState(null);
+  const [confirm, setConfirm] = useState(false);
+  const [sending, setSending] = useState(false);
+  const [sent, setSent] = useState(null);
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    apiFetch(`/api/customers/${customerId}/group-text`)
+      .then(setInfo)
+      .catch((err) => setError(err.message));
+  }, [customerId]);
+
+  // Price it as they type: who gets it, how many SMS, what it costs, what the first person sees
+  useEffect(() => {
+    setConfirm(false);
+    if (message.trim().length < 10) {
+      setPreview(null);
+      return undefined;
+    }
+    const t = setTimeout(() => {
+      apiFetch(`/api/customers/${customerId}/group-text`, {
+        method: 'POST',
+        body: JSON.stringify({ audience, message, preview: true }),
+      })
+        .then((res) => {
+          setPreview(res);
+          setError('');
+        })
+        .catch((err) => setError(err.message));
+    }, 350);
+    return () => clearTimeout(t);
+  }, [customerId, audience, message]);
+
+  const send = async () => {
+    setSending(true);
+    setError('');
+    try {
+      const res = await apiFetch(`/api/customers/${customerId}/group-text`, {
+        method: 'POST',
+        body: JSON.stringify({ audience, message }),
+      });
+      setSent(res);
+      onSent?.(res);
+    } catch (err) {
+      setError(err.message);
+      setConfirm(false);
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const options = (info?.audiences || []).filter((a) => a.group === group);
+  const tooShort = message.trim().length < 10;
+  const lowBalance = preview && preview.costGhs > Number(preview.walletBalance || 0);
+
+  return (
+    <Sheet
+      onClose={onClose}
+      title={
+        <div>
+          <h3 className="text-base font-bold text-slate-950">{group === 'customers' ? 'Text your customers' : 'Text a group of leads'}</h3>
+          <div className="text-[11px] text-slate-500 mt-0.5">One message, sent by SMS to everyone in the group</div>
+        </div>
+      }
+    >
+      {sent ? (
+        <div className="text-center py-8 space-y-3">
+          <CheckCircle2 className="h-12 w-12 mx-auto text-emerald-600" />
+          <div className="text-base font-bold text-slate-950">
+            Sent to {sent.people} {sent.people === 1 ? 'person' : 'people'}
+          </div>
+          <p className="text-xs text-slate-500">
+            {formatGhs(sent.costGhs)} from your wallet. It shows in each lead&apos;s history.
+          </p>
+          <button type="button" onClick={onClose} className="h-10 px-6 rounded-full bg-slate-950 text-white text-xs font-semibold cursor-pointer">
+            Done
+          </button>
+        </div>
+      ) : (
+        <>
+          <Block title="Who gets it">
+            {!info ? (
+              <p className="text-xs text-slate-500">{error || 'Loading...'}</p>
+            ) : (
+              <div className="space-y-1" role="radiogroup" aria-label="Who gets it">
+                {options.map((a) => (
+                  <button
+                    key={a.id}
+                    type="button"
+                    role="radio"
+                    aria-checked={audience === a.id}
+                    onClick={() => setAudience(a.id)}
+                    className={`w-full min-h-10 px-3 rounded-xl border flex items-center justify-between gap-2 text-left text-xs cursor-pointer ${
+                      audience === a.id ? 'border-slate-900 bg-slate-900 text-white' : 'border-slate-200 text-slate-700 hover:border-slate-400'
+                    }`}
+                  >
+                    <span className="font-semibold">{a.label}</span>
+                    <span className={`tabular-nums ${audience === a.id ? 'text-white/80' : 'text-slate-400'}`}>
+                      {a.count} {a.count === 1 ? 'person' : 'people'}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </Block>
+
+          <Block icon={MessageSquare} title="Message">
+            <div className="flex flex-wrap gap-1.5">
+              {GROUP_TEMPLATES[group].map(([label, text]) => (
+                <button
+                  key={label}
+                  type="button"
+                  onClick={() => setMessage(text)}
+                  className="h-8 px-3 rounded-full border border-slate-200 text-[11px] font-semibold text-slate-600 hover:border-slate-400 cursor-pointer"
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+            <textarea
+              aria-label="Message"
+              rows={4}
+              maxLength={300}
+              value={message}
+              onChange={(e) => setMessage(e.target.value)}
+              placeholder="Write your message, or pick one above"
+              className={inputCls}
+            />
+            <p className="text-[11px] text-slate-500">
+              {'{name}'} becomes each person&apos;s first name. {'{phone}'} is your number, {'{link}'} your form or store link. A stop link is added at the end.
+            </p>
+          </Block>
+
+          {preview && !tooShort && (
+            <Block title="Before you send">
+              <div className="rounded-xl bg-slate-50 p-3 text-xs text-slate-800 whitespace-pre-wrap break-words">{preview.sample}</div>
+              <dl className="grid grid-cols-3 gap-2 text-center">
+                <div className="rounded-xl border border-slate-200 p-2">
+                  <dt className="text-[10px] text-slate-500">People</dt>
+                  <dd className="text-sm font-black font-mono tabular-nums text-slate-950">{preview.people}</dd>
+                </div>
+                <div className="rounded-xl border border-slate-200 p-2">
+                  <dt className="text-[10px] text-slate-500">SMS</dt>
+                  <dd className="text-sm font-black font-mono tabular-nums text-slate-950">{preview.sms}</dd>
+                </div>
+                <div className="rounded-xl border border-slate-200 p-2">
+                  <dt className="text-[10px] text-slate-500">Cost</dt>
+                  <dd className="text-sm font-black font-mono tabular-nums text-slate-950">{formatGhs(preview.costGhs)}</dd>
+                </div>
+              </dl>
+              {(preview.stopped > 0 || preview.recent > 0) && (
+                <p className="text-[11px] text-slate-500">
+                  Left out:{' '}
+                  {[
+                    preview.stopped > 0 && `${preview.stopped} who stopped texts`,
+                    preview.recent > 0 && `${preview.recent} who already got a group text today`,
+                  ]
+                    .filter(Boolean)
+                    .join(', ')}
+                  .
+                </p>
+              )}
+              <p className={`text-[11px] ${lowBalance ? 'text-rose-600 font-semibold' : 'text-slate-500'}`}>
+                Wallet: {formatGhs(preview.walletBalance)}
+                {lowBalance ? '. Top up before sending.' : ''}
+              </p>
+            </Block>
+          )}
+
+          {error && <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-xs text-red-700">{error}</div>}
+
+          <div className="space-y-2">
+            {!confirm ? (
+              <button
+                type="button"
+                disabled={tooShort || !preview || preview.people === 0 || lowBalance}
+                onClick={() => setConfirm(true)}
+                className="w-full h-11 rounded-full bg-slate-950 hover:bg-slate-800 text-white text-sm font-semibold cursor-pointer disabled:opacity-40 disabled:cursor-default"
+              >
+                {preview && !tooShort ? `Send to ${preview.people} ${preview.people === 1 ? 'person' : 'people'}` : 'Send'}
+              </button>
+            ) : (
+              <div className="rounded-2xl border border-amber-200 bg-amber-50/60 p-3 space-y-2">
+                <p className="text-xs font-semibold text-slate-800">
+                  Send this to {preview.people} {preview.people === 1 ? 'person' : 'people'} for {formatGhs(preview.costGhs)}? Texts can&apos;t be taken back.
+                </p>
+                <div className="grid grid-cols-2 gap-2">
+                  <button type="button" onClick={() => setConfirm(false)} className="h-10 rounded-full border border-slate-200 bg-white text-xs font-semibold text-slate-700 cursor-pointer">
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    disabled={sending}
+                    onClick={send}
+                    className="h-10 rounded-full bg-slate-950 text-white text-xs font-semibold cursor-pointer disabled:opacity-50"
+                  >
+                    {sending ? 'Sending...' : 'Yes, send'}
+                  </button>
+                </div>
+              </div>
+            )}
+            <p className="text-[11px] text-slate-400 text-center">Each person gets at most one group text a day. Texts go out between 7am and 9pm.</p>
+          </div>
+
+          {info?.history?.length > 0 && (
+            <Block title="Sent before">
+              <ul className="space-y-2">
+                {info.history.slice(0, 5).map((h) => (
+                  <li key={h.id} className="text-xs">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-semibold text-slate-800">{h.label}</span>
+                      <span className="text-[10px] text-slate-400 shrink-0">{timeAgo(h.sentAt)}</span>
+                    </div>
+                    <div className="text-slate-500 truncate">
+                      {h.people} people · {formatGhs(h.costGhs)} · {h.message}
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            </Block>
+          )}
+        </>
+      )}
+    </Sheet>
   );
 }
 
@@ -1601,19 +1870,23 @@ export default function LeadsView({ customer }) {
   const [query, setQuery] = useState('');
   const [openId, setOpenId] = useState('');
   const [adding, setAdding] = useState(false);
+  const [texting, setTexting] = useState(''); // '' | 'leads' | 'customers'
+  const [reloadKey, setReloadKey] = useState(0);
 
   useEffect(() => {
     if (!customer?.id) return undefined;
     let cancelled = false;
-    setInfo(null);
-    setFilter(null);
+    if (reloadKey === 0) {
+      setInfo(null);
+      setFilter(null);
+    }
     apiFetch(`/api/customers/${customer.id}/leads`)
       .then((res) => !cancelled && setInfo(res))
       .catch((err) => !cancelled && setError(err.message));
     return () => {
       cancelled = true;
     };
-  }, [customer?.id]);
+  }, [customer?.id, reloadKey]);
 
   const leads = useMemo(() => info?.leads || [], [info]);
   const counts = useMemo(() => {
@@ -1716,13 +1989,32 @@ export default function LeadsView({ customer }) {
           ))}
         </div>
         {view === 'pipeline' && (
+          <div className="grid grid-cols-2 sm:flex gap-2 w-full sm:w-auto">
+            <button
+              type="button"
+              onClick={() => setTexting('leads')}
+              disabled={!info}
+              className="inline-flex items-center gap-1.5 h-9 px-4 rounded-full border border-slate-200 text-slate-800 hover:bg-slate-50 text-xs font-semibold cursor-pointer disabled:opacity-50 justify-center"
+            >
+              <MessageSquare className="h-4 w-4" /> Text a group
+            </button>
+            <button
+              type="button"
+              onClick={() => setAdding(true)}
+              disabled={!info}
+              className="inline-flex items-center gap-1.5 h-9 px-4 rounded-full bg-slate-950 hover:bg-slate-800 text-white text-xs font-semibold cursor-pointer disabled:opacity-50 justify-center"
+            >
+              <Plus className="h-4 w-4" /> Add lead
+            </button>
+          </div>
+        )}
+        {view === 'customers' && (
           <button
             type="button"
-            onClick={() => setAdding(true)}
-            disabled={!info}
-            className="inline-flex items-center gap-1.5 h-9 px-4 rounded-full bg-slate-950 hover:bg-slate-800 text-white text-xs font-semibold cursor-pointer disabled:opacity-50 w-full sm:w-auto justify-center"
+            onClick={() => setTexting('customers')}
+            className="inline-flex items-center gap-1.5 h-9 px-4 rounded-full bg-slate-950 hover:bg-slate-800 text-white text-xs font-semibold cursor-pointer w-full sm:w-auto justify-center"
           >
-            <Plus className="h-4 w-4" /> Add lead
+            <MessageSquare className="h-4 w-4" /> Text customers
           </button>
         )}
       </div>
@@ -1747,6 +2039,15 @@ export default function LeadsView({ customer }) {
               nurture={info.nurture}
               smsPriceGhs={info.smsPriceGhs}
               onSaved={(nurture) => setInfo((prev) => ({ ...prev, nurture }))}
+            />
+          )}
+          {info?.afterSale && (
+            <NurtureCard
+              kind="afterSale"
+              customerId={customer.id}
+              nurture={info.afterSale}
+              smsPriceGhs={info.smsPriceGhs}
+              onSaved={(afterSale) => setInfo((prev) => ({ ...prev, afterSale }))}
             />
           )}
         </div>
@@ -1871,6 +2172,15 @@ export default function LeadsView({ customer }) {
             Each morning you get one text when follow-ups are due or new call-back requests are waiting ({formatGhs(info.smsPriceGhs || 0.05)} from your wallet).
           </p>
         </>
+      )}
+
+      {texting && (
+        <GroupTextSheet
+          customerId={customer.id}
+          group={texting}
+          onClose={() => setTexting('')}
+          onSent={() => setReloadKey((k) => k + 1)}
+        />
       )}
 
       {adding && info && (
