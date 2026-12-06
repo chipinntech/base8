@@ -1613,9 +1613,10 @@ app.delete('/api/customers/:id/campaigns/:campaignId', async (req, res) => {
   const [removed] = campaigns.splice(cIdx, 1);
 
   // Fetch real Meta spend BEFORE deleting so we refund only unspent budget to walletBalance
+  // Note: removed.spend is already in GHS (converted by metaClient.js), so do not multiply by 13.5 again
   let spentGhs = Math.max(
     Number(removed?.spendGhs || 0),
-    Number((Number(removed?.spend || 0) * 13.5).toFixed(2))
+    Number(removed?.spend || 0)
   );
   if (removed?.metaCampaignId) {
     const spendInfo = await getMetaCampaignSpendGhs(db.customers[idx], removed.metaCampaignId);
@@ -1819,10 +1820,8 @@ function rememberCampaignStats(customer, liveById) {
     STAT_FIELDS.forEach((f) => {
       camp[f] = Number(live[f] || 0);
     });
-    camp.spendGhs = Math.max(
-      Number(camp.spendGhs || 0),
-      Number((Number(live.spend || 0) * 13.5).toFixed(2))
-    );
+    // live.spend is already converted to GHS by metaClient.js
+    camp.spendGhs = Number(Number(live.spend || 0).toFixed(2));
     camp.statsUpdatedAt = new Date().toISOString();
     changed = true;
   }
