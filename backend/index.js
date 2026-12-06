@@ -2863,6 +2863,19 @@ await initDb();
       });
       saveDb(db).catch((err) => console.warn('[Elite Wallet Adj Warning]:', err.message));
     }
+    const alreadyAdjDup = elite.walletTransactions.some((t) => t.id === 'tx-adj-elite-dup');
+    if (!alreadyAdjDup && Number(elite.walletBalance || 0) > 0) {
+      const deduct = Math.min(11, Number(elite.walletBalance));
+      elite.walletBalance = Number((Number(elite.walletBalance) - deduct).toFixed(2));
+      elite.walletTransactions.unshift({
+        id: 'tx-adj-elite-dup',
+        type: 'debit',
+        amount: deduct,
+        description: 'Reconciliation for Dec 4 Meta campaign (120250844979560482, $1.07 spent)',
+        createdAt: new Date().toISOString(),
+      });
+      saveDb(db).catch((err) => console.warn('[Elite Wallet Dup Adj Warning]:', err.message));
+    }
   }
 })();
 

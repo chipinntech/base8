@@ -29,7 +29,7 @@ export async function getBufferedGhsPerUsd() {
     }
   }
 
-  const bufferPct = Number(process.env.FX_BUFFER_PERCENT ?? 10);
+  const bufferPct = Number(process.env.FX_BUFFER_PERCENT ?? 25);
   const effectiveGhsPerUsd = Number((cachedFx.rate * (1 + bufferPct / 100)).toFixed(4));
   return {
     liveRate: cachedFx.rate,
