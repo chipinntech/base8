@@ -77,6 +77,53 @@ function writeSavedLead(slug, lead) {
 
 const CAPTURE_DISMISS_DAYS = 3;
 
+/**
+ * Browsing signal for Meta: ViewContent when a product is opened, AddToCart when it goes in the bag.
+ * Sent from the browser pixel (if the store has one) and through the server with the same event id,
+ * so Meta counts it once. Best effort: never blocks shopping.
+ */
+function trackBrowse(slug, eventName, { productId, quantity = 1, unitPrice = 0 }) {
+  if (!slug || !productId) return;
+  const eventId = `${eventName}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+  try {
+    if (window.fbq) {
+      window.fbq(
+        'track',
+        eventName,
+        {
+          content_ids: [String(productId)],
+          content_type: 'product',
+          value: Number(unitPrice || 0) * (eventName === 'AddToCart' ? quantity : 1),
+          currency: 'GHS',
+        },
+        { eventID: eventId }
+      );
+    }
+  } catch {
+    // pixel unavailable
+  }
+  apiFetch(`/api/funnels/${encodeURIComponent(slug)}/event`, {
+    method: 'POST',
+    body: JSON.stringify({
+      eventName,
+      eventId,
+      productId: String(productId),
+      quantity,
+      pageUrl: window.location.href.split('#')[0],
+      attribution: getAttribution(slug),
+    }),
+  }).catch(() => {});
+}
+
+// The product an ad link points at (?p=<product id>)
+function linkedProductId() {
+  try {
+    return new URLSearchParams(window.location.search).get('p') || '';
+  } catch {
+    return '';
+  }
+}
+
 // Bar offering the code, shown after 15 seconds on either store layout
 function LeadOfferBar({ offer, onGetCode, onDismiss }) {
   return (
@@ -315,9 +362,15 @@ export default function PublicFunnel({ slug, refCode }) {
     });
   };
 
+  const trackAdded = (list) =>
+    list.forEach((i) =>
+      trackBrowse(slug, 'AddToCart', { productId: i.product_id, quantity: i.quantity, unitPrice: i.unit_price })
+    );
+
   const handleAddToCart = (itemOrItems) => {
     const list = Array.isArray(itemOrItems) ? itemOrItems : [itemOrItems];
     list.forEach(addItemToCart);
+    trackAdded(list);
     const count = list.reduce((sum, i) => sum + i.quantity, 0);
     showToast(`Added ${count} item${count > 1 ? 's' : ''} to bag`);
   };
@@ -325,6 +378,7 @@ export default function PublicFunnel({ slug, refCode }) {
   const handleOrderNow = (itemOrItems) => {
     const list = Array.isArray(itemOrItems) ? itemOrItems : [itemOrItems];
     list.forEach(addItemToCart);
+    trackAdded(list);
     setActiveProduct(null);
     setCheckoutOpen(true);
   };
@@ -372,6 +426,21 @@ export default function PublicFunnel({ slug, refCode }) {
     // No dummy fallback product - only real merchant products
     return [];
   }, [data]);
+
+  // Ad links carry ?p=<product id>: open that product straight away (standard layout)
+  const deepLinkDone = useRef(false);
+  useEffect(() => {
+    if (deepLinkDone.current || products.length === 0 || data?.funnel?.template === 'express') return;
+    deepLinkDone.current = true;
+    const pid = linkedProductId();
+    const found = pid ? products.find((p) => String(p.id) === pid) : null;
+    if (found) setActiveProduct(found);
+  }, [products, data]);
+
+  // A product opened is a ViewContent signal
+  useEffect(() => {
+    if (activeProduct?.id) trackBrowse(slug, 'ViewContent', { productId: activeProduct.id, unitPrice: activeProduct.price });
+  }, [activeProduct?.id, slug]);
 
   const categories = useMemo(() => {
     const set = new Set(['All']);
@@ -1841,7 +1910,12 @@ function ExpressOfferFunnel({
   leadStrip,
 }) {
   const [countdown, setCountdown] = useState(() => getExpressCountdown(funnel));
-  const [selectedProductIdx, setSelectedProductIdx] = useState(0);
+  // Ad links carry ?p=<product id>: start on that product
+  const [selectedProductIdx, setSelectedProductIdx] = useState(() => {
+    const pid = linkedProductId();
+    const i = pid ? products.findIndex((p) => String(p.id) === pid) : -1;
+    return i >= 0 ? i : 0;
+  });
   const activeProduct = products[selectedProductIdx] || products[0] || null;
 
   const [selectedSize, setSelectedSize] = useState(() => activeProduct?.sizes?.[0] || 'L');
@@ -1862,6 +1936,10 @@ function ExpressOfferFunnel({
     }, 1000);
     return () => clearInterval(timer);
   }, [funnel?.expressCountdownMode, funnel?.expressOfferEndsAt]);
+
+  useEffect(() => {
+    if (activeProduct?.id) trackBrowse(slug, 'ViewContent', { productId: activeProduct.id, unitPrice: activeProduct.price });
+  }, [activeProduct?.id, slug]);
 
   useEffect(() => {
     if (activeProduct) {

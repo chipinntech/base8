@@ -1381,9 +1381,18 @@ app.post('/api/customers/:id/campaigns', async (req, res) => {
     sellingPriceGhs,
     productCostGhs,
     deliveryCostGhs,
+    productId,
   } = req.body || {};
   if (!name || !String(name).trim()) {
     return res.status(400).json({ error: 'Campaign name is required.' });
+  }
+  // Store ads can open straight on the product they show
+  const adProductId = String(productId || '').trim();
+  const adProduct = adProductId
+    ? (db.customers[idx].funnel?.products || []).find((p) => String(p.id) === adProductId)
+    : null;
+  if (adProductId && !adProduct) {
+    return res.status(400).json({ error: 'That product is no longer in your store. Pick another or the whole store.' });
   }
 
   // Up to 3 ad variants: variant A is the main media/text, B and C are extra images or texts
@@ -1442,6 +1451,8 @@ app.post('/api/customers/:id/campaigns', async (req, res) => {
     mediaUrl: String(mediaUrl || '').trim(),
     destinationType: String(destinationType || 'funnel'),
     destinationUrl: String(destinationUrl || '').trim(),
+    productId: adProduct && String(destinationType || 'funnel') === 'funnel' ? String(adProduct.id) : undefined,
+    productName: adProduct && String(destinationType || 'funnel') === 'funnel' ? String(adProduct.name || '') : undefined,
     adHeadline: String(adHeadline || '').trim(),
     adPrimaryText: String(adPrimaryText || '').trim(),
     callToAction: String(callToAction || 'SEND_WHATSAPP_MESSAGE').trim(),
@@ -2166,6 +2177,43 @@ app.post('/api/funnels/:slug/lead', (req, res) => {
 
   writeDb(db);
   res.json({ ok: true, leadsCount: db.customers[idx].funnel.leadsCount });
+});
+
+// Browsing signals from the store: a product opened (ViewContent) or added to the bag (AddToCart).
+// Sent through the Conversions API so they count even when the store has no browser pixel of its
+// own; the browser sends the same event id when it has one, so Meta counts each once.
+const BROWSE_EVENTS = new Set(['ViewContent', 'AddToCart']);
+app.post('/api/funnels/:slug/event', (req, res) => {
+  const ip = String(req.headers['x-forwarded-for'] || req.ip || '').split(',')[0].trim();
+  if (isRateLimited(`browse:${ip || 'client'}`, 120, 600000)) return res.status(429).json({ error: 'Too many events' });
+  const db = readDb();
+  const customer = db.customers.find((c) => c.funnel?.slug === req.params.slug);
+  if (!customer) return res.status(404).json({ error: 'Store not found' });
+  const body = req.body || {};
+  const eventName = String(body.eventName || '');
+  if (!BROWSE_EVENTS.has(eventName)) return res.status(400).json({ error: 'Unknown event' });
+  const eventId = String(body.eventId || '').slice(0, 80);
+  if (!eventId) return res.status(400).json({ error: 'Event id required' });
+
+  // Value comes from the stored product price, not the browser
+  const productId = String(body.productId || '').slice(0, 80);
+  const product = (customer.funnel?.products || []).find((p) => String(p.id) === productId);
+  const quantity = Math.min(50, Math.max(1, Math.round(Number(body.quantity || 1))));
+  const unitPrice = Number(product?.price || product?.priceGhs || 0);
+  const attr = body.attribution && typeof body.attribution === 'object' ? body.attribution : {};
+  sendMetaConversionEvent(customer, {
+    eventName,
+    eventId,
+    valueGhs: Number((unitPrice * (eventName === 'AddToCart' ? quantity : 1)).toFixed(2)),
+    fbc: String(attr.fbc || '').slice(0, 200) || undefined,
+    fbp: String(attr.fbp || '').slice(0, 200) || undefined,
+    sourceUrl: String(body.pageUrl || '').slice(0, 500) || undefined,
+    clientIp: ip || undefined,
+    userAgent: String(req.headers['user-agent'] || '').slice(0, 400) || undefined,
+    contentIds: product ? [String(product.id)] : undefined,
+    numItems: eventName === 'AddToCart' ? quantity : undefined,
+  }).catch((err) => console.warn('[CAPI Browse Event Notice]:', err?.message || err));
+  res.json({ ok: true });
 });
 
 app.post('/api/funnels/:slug/order', (req, res) => {

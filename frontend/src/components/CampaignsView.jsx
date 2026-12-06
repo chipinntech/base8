@@ -161,6 +161,8 @@ export default function CampaignsView({ customer, metaData, onCustomerUpdated, o
   const [budget, setBudget] = useState('500');
   const [durationDays, setDurationDays] = useState('7');
   const [destinationType, setDestinationType] = useState('funnel'); // 'funnel' | 'whatsapp' | 'instagram' | 'website'
+  const [adProductId, setAdProductId] = useState(''); // store ads: the product the ad opens on ('' = whole store)
+  const storeProducts = Array.isArray(customer?.funnel?.products) ? customer.funnel.products : [];
   const [customDestinationUrl, setCustomDestinationUrl] = useState('');
   const [whatsappPhone, setWhatsappPhone] = useState(customer?.whatsappNumber || '');
   const [whatsappMsg, setWhatsappMsg] = useState('Hi! I saw your ad and would like to order.');
@@ -277,7 +279,7 @@ export default function CampaignsView({ customer, metaData, onCustomerUpdated, o
     }
     return {
       type: 'funnel',
-      url: `/f/${customer.funnel?.slug || 'store'}`,
+      url: `/f/${customer.funnel?.slug || 'store'}${adProductId ? `?p=${encodeURIComponent(adProductId)}` : ''}`,
       label: `Base 8 Storefront (/f/${customer.funnel?.slug || 'store'})`,
     };
   }
@@ -289,6 +291,7 @@ export default function CampaignsView({ customer, metaData, onCustomerUpdated, o
     setMediaType('image');
     setMediaUrl('');
     setDestinationType('funnel');
+    setAdProductId('');
     setCustomDestinationUrl('');
     setWhatsappPhone(customer?.whatsappNumber || '');
     setWhatsappMsg('Hi! I saw your ad and would like to order.');
@@ -425,6 +428,7 @@ export default function CampaignsView({ customer, metaData, onCustomerUpdated, o
           goal,
           destinationType: dest.type,
           destinationUrl: dest.url,
+          productId: dest.type === 'funnel' && adProductId ? adProductId : undefined,
           adHeadline,
           adPrimaryText,
           callToAction,
@@ -1373,14 +1377,50 @@ export default function CampaignsView({ customer, metaData, onCustomerUpdated, o
 
                     {/* Destination-specific input fields */}
                     {destinationType === 'funnel' && (
-                      <div className="p-3 rounded-xl bg-white border border-slate-200 text-xs text-slate-600 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1">
-                        <div>
-                          <span>Storefront Link: </span>
-                          <strong className="font-mono text-slate-900">/f/{customer.funnel?.slug || 'store'}</strong>
+                      <div className="space-y-2">
+                        <div className="p-3 rounded-xl bg-white border border-slate-200 text-xs text-slate-600 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1">
+                          <div className="min-w-0 break-all">
+                            <span>Storefront Link: </span>
+                            <strong className="font-mono text-slate-900">
+                              /f/{customer.funnel?.slug || 'store'}
+                              {adProductId ? `?p=${adProductId}` : ''}
+                            </strong>
+                          </div>
+                          <span className="text-[10px] font-semibold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-md border border-emerald-200/60 self-start sm:self-auto">
+                            Pre-filled hostel delivery
+                          </span>
                         </div>
-                        <span className="text-[10px] font-semibold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-md border border-emerald-200/60 self-start sm:self-auto">
-                          Pre-filled hostel delivery
-                        </span>
+                        {storeProducts.length > 0 && (
+                          <div>
+                            <label htmlFor="ad-product" className="block text-[11px] font-semibold text-slate-700 mb-1">
+                              Ad opens on
+                            </label>
+                            <select
+                              id="ad-product"
+                              value={adProductId}
+                              onChange={(e) => {
+                                const id = e.target.value;
+                                setAdProductId(id);
+                                const prod = storeProducts.find((p) => String(p.id) === id);
+                                const price = Number(prod?.price || prod?.priceGhs || 0);
+                                if (price > 0) setSellingPrice(String(price));
+                              }}
+                              className="w-full text-xs px-3 py-2.5 rounded-xl border border-slate-200 bg-white focus:outline-none focus:border-slate-400"
+                            >
+                              <option value="">Whole store</option>
+                              {storeProducts.map((p) => (
+                                <option key={p.id} value={String(p.id)}>
+                                  {p.name}
+                                  {Number(p.price || p.priceGhs) ? ` · ₵${Number(p.price || p.priceGhs)}` : ''}
+                                </option>
+                              ))}
+                            </select>
+                            <p className="mt-1 text-[11px] text-slate-500">
+                              Pick the product your ad shows. Buyers land right on it instead of searching the store, so
+                              more of them order.
+                            </p>
+                          </div>
+                        )}
                       </div>
                     )}
 

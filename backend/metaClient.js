@@ -709,7 +709,11 @@ export async function pushCampaignToMeta(customer, campaign) {
         const baseLink = campaign.destinationUrl && campaign.destinationUrl.startsWith('http')
           ? campaign.destinationUrl
           : `https://base8growth.vercel.app/f/${customer.funnel?.slug || 'store'}`;
-        const destLink = appendQueryParam(baseLink, 'b8c', campaign.id);
+        // Store ads open on the product they show (p=<product id>), not the store front
+        const productLink = campaign.productId && !campaign.destinationUrl?.startsWith('http')
+          ? appendQueryParam(baseLink, 'p', campaign.productId)
+          : baseLink;
+        const destLink = appendQueryParam(productLink, 'b8c', campaign.id);
 
         const variants = (Array.isArray(campaign.creatives) && campaign.creatives.length > 0
           ? campaign.creatives
