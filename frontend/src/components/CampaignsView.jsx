@@ -719,6 +719,21 @@ export default function CampaignsView({ customer, metaData, onCustomerUpdated, o
             <p className="text-[11px] text-slate-500 mt-1">
               Click-to-order conversion rate: <strong className="text-slate-800">{clicks > 0 ? ((orders / clicks) * 100).toFixed(1) : '0'}%</strong>
             </p>
+            {selectedCampaign.capturedLeads !== undefined && (
+              <div className="mt-3 pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+                <span className="text-xs text-slate-600">
+                  Left their number: <strong className="font-mono text-slate-900">{selectedCampaign.capturedLeads}</strong>
+                  {selectedCampaign.capturedLeads > 0 && (
+                    <span className="text-slate-500"> · {selectedCampaign.capturedLeadsWon} bought</span>
+                  )}
+                </span>
+                {selectedCampaign.capturedLeads > 0 && spend > 0 && (
+                  <span className="text-xs text-slate-400">
+                    <strong className="font-mono text-slate-700">{formatGhs(spend / selectedCampaign.capturedLeads)}</strong> per lead
+                  </span>
+                )}
+              </div>
+            )}
           </div>
 
           <div className="bg-white rounded-2xl border border-slate-200/90 p-5 shadow-xs">
@@ -1154,7 +1169,7 @@ export default function CampaignsView({ customer, metaData, onCustomerUpdated, o
                     </h3>
                   </div>
 
-                  <div className="pt-3 border-t border-slate-100 grid grid-cols-3 gap-2 text-center bg-slate-50/50 -mx-4 px-4 py-3">
+                  <div className="pt-3 border-t border-slate-100 grid grid-cols-4 gap-1.5 text-center bg-slate-50/50 -mx-4 px-4 py-3">
                     <div>
                       <div className="text-[10px] uppercase font-bold tracking-wider text-slate-400">Spend</div>
                       <div className="text-xs font-bold text-slate-900 font-mono mt-0.5">
@@ -1163,11 +1178,15 @@ export default function CampaignsView({ customer, metaData, onCustomerUpdated, o
                     </div>
                     <div className="border-x border-slate-200/60">
                       <div className="text-[10px] uppercase font-bold tracking-wider text-slate-400 flex items-center justify-center gap-0.5">
-                        Clicks / Views
+                        Clicks
                       </div>
                       <div className="text-xs font-bold text-slate-900 font-mono mt-0.5">
-                        {Number(c.clicks || 0).toLocaleString()} / {Number(c.landingPageViews || 0).toLocaleString()}
+                        {Number(c.clicks || 0).toLocaleString()}
                       </div>
+                    </div>
+                    <div className="border-r border-slate-200/60" title="People who left their number after this ad, without buying yet">
+                      <div className="text-[10px] uppercase font-bold tracking-wider text-slate-400">Leads</div>
+                      <div className="text-xs font-bold text-slate-900 font-mono mt-0.5">{c.capturedLeads ?? '–'}</div>
                     </div>
                     <div>
                       <div className="text-[10px] uppercase font-bold tracking-wider text-slate-400 flex items-center justify-center gap-0.5">

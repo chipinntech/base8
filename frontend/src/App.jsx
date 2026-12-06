@@ -12,6 +12,7 @@ import {
   ShoppingBag,
   SlidersHorizontal,
   Store,
+  Users,
   X,
 } from 'lucide-react';
 import { apiFetch } from './api';
@@ -21,16 +22,23 @@ import StorefrontView from './components/StorefrontView';
 import MetaSetupView from './components/MetaSetupView';
 import SettingsView from './components/SettingsView';
 import PublicFunnel from './components/PublicFunnel';
+import PublicLeadForm from './components/PublicLeadForm';
 import LandingPage from './components/LandingPage';
 import LoginPage from './components/LoginPage';
 import Base8Logo from './components/Base8Logo';
 import CampaignsView from './components/CampaignsView';
+import LeadsView from './components/LeadsView';
 import VerificationModal from './components/VerificationModal';
 import DashboardSkeleton from './components/DashboardSkeleton';
 
 function parseRoute() {
   const pathname = window.location.pathname || '/';
   const params = new URLSearchParams(window.location.search || '');
+
+  const formMatch = pathname.match(/^\/form\/([^/]+)\/?$/);
+  if (formMatch) {
+    return { type: 'form', slug: formMatch[1] };
+  }
 
   const funnelMatch = pathname.match(/^\/f\/([^/]+)$/);
   if (funnelMatch) {
@@ -194,6 +202,11 @@ function MainApp() {
     return <PublicFunnel slug={route.slug} refCode={route.ref} />;
   }
 
+  // 1b. Lead form link shared by a store
+  if (route.type === 'form') {
+    return <PublicLeadForm slug={route.slug} />;
+  }
+
   // 2. High-Converting Landing Page
   if (route.type === 'landing') {
     return <LandingPage isLoggedIn={Boolean(user)} onNavigate={navigate} />;
@@ -233,6 +246,7 @@ function MainApp() {
       { id: 'owner', label: 'Dashboard', short: 'Home', icon: LayoutDashboard, badge: null },
       { id: 'campaigns', label: 'Campaigns', short: 'Ads', icon: Megaphone, badge: 'Meta' },
       { id: 'inventory', label: 'Products & Orders', short: 'Orders', icon: ShoppingBag, badge: ordersCount > 0 ? String(ordersCount) : (productsCount > 0 ? String(productsCount) : null) },
+      { id: 'leads', label: 'Leads & Pipeline', short: 'Leads', icon: Users, badge: null },
       { id: 'storefront', label: 'Webpage & Store', short: 'Store', icon: Store, badge: 'Live' },
       { id: 'meta', label: 'Meta API & Pixel', short: 'Meta', icon: Radio, badge: null },
       { id: 'settings', label: 'Settings', short: 'Settings', icon: SlidersHorizontal, badge: null },
@@ -574,6 +588,8 @@ function MainApp() {
               />
             )}
 
+            {activeTab === 'leads' && <LeadsView customer={activeCustomer} />}
+
             {activeTab === 'meta' && (
               <MetaSetupView
                 customer={activeCustomer}
@@ -595,7 +611,7 @@ function MainApp() {
             className="lg:hidden fixed bottom-0 inset-x-0 z-30 bg-white/95 backdrop-blur-md border-t border-slate-200 pb-[env(safe-area-inset-bottom)]"
             aria-label="Main"
           >
-            <div className="grid grid-cols-5 max-w-xl mx-auto">
+            <div className="grid grid-cols-6 max-w-xl mx-auto">
               {navItems
                 .filter((item) => item.id !== 'meta')
                 .map((item) => {

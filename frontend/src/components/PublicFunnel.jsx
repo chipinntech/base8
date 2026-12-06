@@ -14,6 +14,7 @@ import {
   Minus,
   PackageSearch,
   Phone,
+  PhoneCall,
   Plus,
   Ruler,
   Gift,
@@ -29,8 +30,9 @@ import {
 } from 'lucide-react';
 import { apiFetch, formatGhs } from '../api';
 import { offerAppliedNote, offerDiscount, offerHeadline, offerShort } from '../utils/leadOffer';
+import LeadQuestions, { missingRequired } from './LeadQuestions';
 
-function injectMetaPixel(pixelId) {
+export function injectMetaPixel(pixelId) {
   if (!pixelId || window.fbq) return;
   !(function (f, b, e, v, n, t, s) {
     if (f.fbq) return;
@@ -124,24 +126,25 @@ function linkedProductId() {
   }
 }
 
-// Bar offering the code, shown after 15 seconds on either store layout
-function LeadOfferBar({ offer, onGetCode, onDismiss }) {
+// Bar offering the code (or a call back), shown after a few seconds on either store layout
+function LeadOfferBar({ offer, enquiry, onGetCode, onDismiss }) {
+  const Icon = enquiry ? PhoneCall : Gift;
   return (
     <div className="fixed inset-x-3 bottom-3 z-30 sm:inset-x-auto sm:right-5 sm:bottom-5 sm:w-[360px]">
       <div className="flex items-center gap-3 rounded-2xl border border-[#E6DCE0] bg-white p-3 shadow-xl">
         <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[#FFF0E6] text-[#EA6422]">
-          <Gift className="h-5 w-5" />
+          <Icon className="h-5 w-5" />
         </div>
         <div className="min-w-0 flex-1">
-          <div className="text-sm font-extrabold leading-snug text-[#1D1417]">{offerHeadline(offer)}</div>
-          <div className="text-[11px] text-[#7A6B70]">We text you the code</div>
+          <div className="text-sm font-extrabold leading-snug text-[#1D1417]">{enquiry ? enquiry.title : offerHeadline(offer)}</div>
+          <div className="text-[11px] text-[#7A6B70]">{enquiry ? 'Leave your number and we call you' : 'We text you the code'}</div>
         </div>
         <button
           type="button"
           onClick={onGetCode}
           className="elite-gradient h-10 shrink-0 cursor-pointer rounded-xl px-3.5 text-xs font-extrabold text-white shadow-xs hover:opacity-95"
         >
-          Get code
+          {enquiry ? 'Call me' : 'Get code'}
         </button>
         <button
           type="button"
@@ -261,6 +264,14 @@ export default function PublicFunnel({ slug, refCode }) {
   const [captureBarVisible, setCaptureBarVisible] = useState(false);
   const [smsLink, setSmsLink] = useState(null); // { token, optedOut } when opened from a texted link
   const leadOffer = data?.leadOffer || null;
+  const leadEnquiry = data?.leadEnquiry || null;
+  const [enquired, setEnquired] = useState(() => {
+    try {
+      return Boolean(localStorage.getItem(`b8_enquired_${slug}`));
+    } catch {
+      return false;
+    }
+  });
 
   useEffect(() => {
     // Opened from a texted link (?l=token): apply that buyer's code and offer a way to stop texts
@@ -279,11 +290,24 @@ export default function PublicFunnel({ slug, refCode }) {
   }, [slug]);
 
   useEffect(() => {
-    // Offer the code after 15 seconds of browsing, unless they already have one or said no lately
-    if (!leadOffer || savedLead || captureDismissedRecently(slug)) return undefined;
-    const timer = window.setTimeout(() => setCaptureBarVisible(true), 15000);
+    // Offer the code after 15 seconds of browsing (a call back after 6), unless they already have
+    // one, already asked, or said no lately
+    const wantsCode = leadOffer && !savedLead;
+    const wantsEnquiry = leadEnquiry && !enquired;
+    if (!(wantsCode || wantsEnquiry) || captureDismissedRecently(slug)) return undefined;
+    const timer = window.setTimeout(() => setCaptureBarVisible(true), wantsEnquiry ? 6000 : 15000);
     return () => window.clearTimeout(timer);
-  }, [leadOffer, savedLead, slug]);
+  }, [leadOffer, leadEnquiry, savedLead, enquired, slug]);
+
+  const handleEnquirySent = () => {
+    try {
+      localStorage.setItem(`b8_enquired_${slug}`, String(Date.now()));
+    } catch {
+      // storage unavailable
+    }
+    setEnquired(true);
+    setCaptureBarVisible(false);
+  };
 
   const dismissCaptureBar = () => {
     setCaptureBarVisible(false);
@@ -505,6 +529,18 @@ export default function PublicFunnel({ slug, refCode }) {
     <>
       {leadOffer && captureBarVisible && !savedLead && (funnel.template === 'express' || totalCartPieces === 0) && (
         <LeadOfferBar offer={leadOffer} onGetCode={() => setCaptureOpen(true)} onDismiss={dismissCaptureBar} />
+      )}
+      {leadEnquiry && captureBarVisible && !enquired && (funnel.template === 'express' || totalCartPieces === 0) && (
+        <LeadOfferBar enquiry={leadEnquiry} onGetCode={() => setCaptureOpen(true)} onDismiss={dismissCaptureBar} />
+      )}
+      {captureOpen && leadEnquiry && (
+        <EnquiryModal
+          slug={slug}
+          storeName={storeName}
+          enquiry={leadEnquiry}
+          onClose={() => setCaptureOpen(false)}
+          onSent={handleEnquirySent}
+        />
       )}
       {captureOpen && leadOffer && (
         <LeadCaptureModal
@@ -1188,6 +1224,113 @@ function ProductModal({ product, onClose, onAddToBag, onOrderNow }) {
             Order Now ({formatGhs(product.price * quantity)})
           </button>
         </div>
+      </div>
+    </div>
+  );
+}
+
+// ─── CALL-BACK REQUEST: name and number, for high-value items sold in a conversation ─────
+function EnquiryModal({ slug, storeName, enquiry, onClose, onSent }) {
+  const [name, setName] = useState('');
+  const [phone, setPhone] = useState('');
+  const [answers, setAnswers] = useState({});
+  const [consent, setConsent] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState('');
+  const [done, setDone] = useState(false);
+
+  const handleSubmit = async (e) => {
+    e.preventDefault();
+    const missing = missingRequired(enquiry.questions, answers);
+    if (missing) {
+      setError(`Please answer: ${missing.label}`);
+      return;
+    }
+    if (!consent) {
+      setError('Tick the box so the store can call or text you.');
+      return;
+    }
+    setSubmitting(true);
+    setError('');
+    try {
+      const res = await apiFetch(`/api/funnels/${encodeURIComponent(slug)}/enquiry`, {
+        method: 'POST',
+        body: JSON.stringify({ name, phone, answers, consent: true, attribution: getAttribution(slug) }),
+      });
+      if (window.fbq && res.eventId) {
+        window.fbq('track', 'CompleteRegistration', {}, { eventID: res.eventId });
+      }
+      setDone(true);
+      onSent();
+    } catch (err) {
+      setError(err.message || 'Could not send your request. Please try again.');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const field = 'w-full text-xs px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white focus:outline-none focus:border-[#5B0B21]';
+  return (
+    <div className="fixed inset-0 z-50 flex items-start sm:items-center justify-center overflow-y-auto p-4 bg-slate-950/60 backdrop-blur-xs">
+      <div className="bg-white rounded-3xl border border-slate-200 shadow-2xl w-full max-w-sm my-8 overflow-hidden">
+        <div className="p-4 border-b border-slate-100 flex items-center justify-between bg-[#FAF8F6]">
+          <div className="flex items-center gap-2 min-w-0">
+            <PhoneCall className="w-4 h-4 shrink-0 text-[#5B0B21]" />
+            <h3 className="text-sm font-extrabold text-[#1D1417] truncate">{done ? 'Request sent' : enquiry.title}</h3>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close"
+            className="w-9 h-9 flex items-center justify-center rounded-full text-slate-400 hover:text-slate-700 hover:bg-slate-200/50 cursor-pointer"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+        {done ? (
+          <div className="p-5 text-center space-y-4">
+            <CheckCircle2 className="w-10 h-10 mx-auto text-emerald-600" />
+            <p className="text-sm text-slate-700">
+              Thank you. {storeName} will call you soon on the number you gave.
+            </p>
+            <button
+              type="button"
+              onClick={onClose}
+              className="elite-gradient w-full py-3 rounded-2xl text-sm font-extrabold text-white shadow-xs hover:opacity-95 cursor-pointer"
+            >
+              Done
+            </button>
+          </div>
+        ) : (
+          <form onSubmit={handleSubmit} className="p-5 space-y-3">
+            <p className="text-xs text-slate-600">Leave your details and {storeName} will call you to talk it through.</p>
+            <div>
+              <label htmlFor="b8-enq-name" className="block text-[11px] font-semibold text-slate-700 mb-1">Your name</label>
+              <input id="b8-enq-name" required autoComplete="name" placeholder="e.g. Kwame Mensah" value={name} onChange={(e) => setName(e.target.value)} className={field} />
+            </div>
+            <div>
+              <label htmlFor="b8-enq-phone" className="block text-[11px] font-semibold text-slate-700 mb-1">Phone number</label>
+              <input id="b8-enq-phone" type="tel" required inputMode="tel" autoComplete="tel" placeholder="e.g. 0241234567" value={phone} onChange={(e) => setPhone(e.target.value)} className={`${field} font-mono`} />
+            </div>
+            <LeadQuestions
+              questions={enquiry.questions}
+              answers={answers}
+              onChange={(id, v) => setAnswers((a) => ({ ...a, [id]: v }))}
+            />
+            <label className="flex items-start gap-2 text-[11px] text-slate-600 cursor-pointer">
+              <input type="checkbox" checked={consent} onChange={(e) => setConsent(e.target.checked)} className="mt-0.5 h-4 w-4 shrink-0 accent-[#5B0B21]" />
+              <span>{storeName} can call or text me about my request.</span>
+            </label>
+            {error && <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-xs text-red-700">{error}</div>}
+            <button
+              type="submit"
+              disabled={submitting}
+              className="elite-gradient w-full py-3 rounded-2xl text-sm font-extrabold text-white shadow-xs hover:opacity-95 disabled:opacity-50 cursor-pointer"
+            >
+              {submitting ? 'Sending...' : 'Call me back'}
+            </button>
+          </form>
+        )}
       </div>
     </div>
   );

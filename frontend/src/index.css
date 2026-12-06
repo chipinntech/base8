@@ -30,6 +30,44 @@
   display: none;
 }
 
+/* A quiet scrollbar for panels: thin, no arrows, only the thumb */
+.thin-scrollbar {
+  scrollbar-width: thin;
+  scrollbar-color: #cbd5e1 transparent;
+}
+.thin-scrollbar::-webkit-scrollbar {
+  width: 6px;
+}
+.thin-scrollbar::-webkit-scrollbar-button {
+  display: none;
+}
+.thin-scrollbar::-webkit-scrollbar-thumb {
+  background: #cbd5e1;
+  border-radius: 9999px;
+}
+
+@keyframes panel-in-right {
+  from { transform: translateX(24px); opacity: 0; }
+  to { transform: none; opacity: 1; }
+}
+@keyframes panel-in-up {
+  from { transform: translateY(24px); opacity: 0; }
+  to { transform: none; opacity: 1; }
+}
+.panel-in {
+  animation: panel-in-up 0.18s ease-out;
+}
+@media (min-width: 640px) {
+  .panel-in {
+    animation-name: panel-in-right;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .panel-in {
+    animation: none;
+  }
+}
+
 /* Phones: 16px form text stops iOS Safari zooming into fields, and no sideways scrolling */
 @media (max-width: 639px) {
   input:not([type='checkbox']):not([type='radio']),

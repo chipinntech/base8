@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Gift, MessageSquare } from 'lucide-react';
+import { Gift, MessageSquare, PhoneCall } from 'lucide-react';
 import { apiFetch, formatGhs } from '../api';
 import { OFFER_TYPES, offerHeadline } from '../utils/leadOffer';
 
@@ -29,6 +29,8 @@ function draftFromSettings(settings) {
     discountGhs: String(settings?.discountGhs ?? 10),
     discountPercent: String(settings?.discountPercent ?? 10),
     giftText: settings?.giftText || '',
+    mode: settings?.mode === 'enquiry' ? 'enquiry' : 'code',
+    enquiryTitle: settings?.enquiryTitle || 'Get a free call back',
   };
 }
 
@@ -40,6 +42,7 @@ function offerFromDraft(d) {
 }
 
 function draftProblem(d) {
+  if (d.mode === 'enquiry') return d.enquiryTitle.trim() ? '' : 'Write what the button offers, e.g. "Book a free house check".';
   if (d.offerType === 'amount' && !(Number(d.discountGhs) >= 1 && Number(d.discountGhs) <= 200)) return 'Pick an amount from ₵1 to ₵200.';
   if (d.offerType === 'percent' && !(Number(d.discountPercent) >= 5 && Number(d.discountPercent) <= 50)) return 'Pick from 5% to 50%.';
   if (d.offerType === 'gift' && !d.giftText.trim()) return 'Say what the gift is.';
@@ -65,6 +68,25 @@ function OfferPreview({ offer }) {
   );
 }
 
+// How the call-back request looks to visitors
+function EnquiryPreview({ title }) {
+  return (
+    <div className="rounded-2xl bg-[#F8F6F4] border border-slate-200/80 p-3">
+      <div className="text-[11px] font-medium text-slate-500 mb-2">Visitors see this on your store</div>
+      <div className="flex items-center gap-3 rounded-2xl border border-[#E6DCE0] bg-white p-3 shadow-sm">
+        <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[#FFF0E6] text-[#EA6422]">
+          <PhoneCall className="h-4 w-4" />
+        </div>
+        <div className="min-w-0 flex-1">
+          <div className="text-[13px] font-extrabold leading-snug text-[#1D1417]">{title || 'Get a free call back'}</div>
+          <div className="text-[11px] text-[#7A6B70]">Leave your number and we call you</div>
+        </div>
+        <span className="elite-gradient shrink-0 rounded-xl px-3 py-2 text-[11px] font-extrabold text-white">Call me</span>
+      </div>
+    </div>
+  );
+}
+
 function Stat({ label, value }) {
   return (
     <div className="rounded-xl border border-slate-200/80 bg-slate-50/60 p-3">
@@ -78,7 +100,7 @@ function Stat({ label, value }) {
  * Lead capture on the dashboard: switch the first-order code on or off, set its value, and see who
  * left a number and who went on to order.
  */
-export default function LeadCaptureCard({ customer }) {
+export default function LeadCaptureCard({ customer, compact = false, onSettingsChanged }) {
   const [info, setInfo] = useState(null);
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
@@ -109,6 +131,7 @@ export default function LeadCaptureCard({ customer }) {
       });
       setInfo((prev) => ({ ...prev, settings: res.leadCapture }));
       setDraft(draftFromSettings(res.leadCapture));
+      onSettingsChanged?.(res.leadCapture);
     } catch (err) {
       setError(err.message);
     } finally {
@@ -132,12 +155,17 @@ export default function LeadCaptureCard({ customer }) {
   const problem = draftProblem(draft);
   const setField = (field, value) => setDraft((d) => ({ ...d, [field]: value }));
   const saveOffer = () =>
-    save({
-      leadOfferType: draft.offerType,
-      leadDiscountGhs: Number(draft.discountGhs),
-      leadDiscountPercent: Number(draft.discountPercent),
-      leadGiftText: draft.giftText,
-    });
+    save(
+      draft.mode === 'enquiry'
+        ? { leadMode: 'enquiry', leadEnquiryTitle: draft.enquiryTitle }
+        : {
+            leadMode: 'code',
+            leadOfferType: draft.offerType,
+            leadDiscountGhs: Number(draft.discountGhs),
+            leadDiscountPercent: Number(draft.discountPercent),
+            leadGiftText: draft.giftText,
+          }
+    );
   const smsCostPerLead = Number((Number(smsPriceGhs || 0.05) * 3).toFixed(2));
 
   return (
@@ -148,10 +176,11 @@ export default function LeadCaptureCard({ customer }) {
             <Gift className="w-5 h-5" />
           </div>
           <div className="min-w-0">
-            <h3 className="text-sm font-bold text-slate-900">Lead capture</h3>
+            <h3 className="text-sm font-bold text-slate-900">Store pop-up</h3>
             <p className="text-xs text-slate-500 mt-0.5">
-              Visitors not ready to buy leave their number for a first-order code. They get it by text, a reminder on
-              day 2 and a last call on day 5.
+              {saved.mode === 'enquiry'
+                ? 'Visitors leave their name and number to get a call back. You get a text right away, and the lead lands in your pipeline.'
+                : 'Visitors not ready to buy leave their number for a first-order code. They get it by text, a reminder on day 2 and a last call on day 5.'}
             </p>
           </div>
         </div>
@@ -176,6 +205,51 @@ export default function LeadCaptureCard({ customer }) {
 
       {enabled && (
         <div className="space-y-3">
+          <div>
+            <div className="text-[11px] font-medium text-slate-500 mb-1.5">What visitors get</div>
+            <div className="grid grid-cols-2 gap-1 p-1 rounded-xl bg-slate-100" role="radiogroup" aria-label="What visitors get">
+              {[
+                ['code', 'A first-order code', 'For quick buys'],
+                ['enquiry', 'A call back', 'For high-value items'],
+              ].map(([id, label, hint]) => (
+                <button
+                  key={id}
+                  type="button"
+                  role="radio"
+                  aria-checked={draft.mode === id}
+                  onClick={() => setField('mode', id)}
+                  className={`py-2 px-2 rounded-lg text-xs font-semibold cursor-pointer transition-colors ${
+                    draft.mode === id ? 'bg-white text-slate-950 shadow-sm' : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  <span className="block">{label}</span>
+                  <span className="block text-[10px] font-medium text-slate-500">{hint}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {draft.mode === 'enquiry' && (
+            <>
+              <div>
+                <label htmlFor="lead-enquiry-title" className="block text-[11px] font-medium text-slate-500 mb-1">What the button offers</label>
+                <input
+                  id="lead-enquiry-title"
+                  type="text"
+                  maxLength={60}
+                  placeholder="e.g. Book a free house check"
+                  value={draft.enquiryTitle}
+                  onChange={(e) => setField('enquiryTitle', e.target.value)}
+                  className="w-full max-w-sm text-sm px-3 py-2 rounded-xl border border-slate-200 bg-white focus:outline-none focus:border-slate-400"
+                />
+              </div>
+              <p className="text-[11px] text-slate-500">The pop-up asks for their name and phone, plus the questions you set in the Form tab.</p>
+              <EnquiryPreview title={draft.enquiryTitle} />
+            </>
+          )}
+
+          {draft.mode === 'code' && (
+          <>
           <div>
             <div className="text-[11px] font-medium text-slate-500 mb-1.5">Your offer</div>
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-1 p-1 rounded-xl bg-slate-100" role="radiogroup" aria-label="Offer type">
@@ -247,6 +321,8 @@ export default function LeadCaptureCard({ customer }) {
           )}
 
           <OfferPreview offer={offerFromDraft(draft)} />
+          </>
+          )}
 
           {problem && draftChanged && <p className="text-[11px] font-semibold text-rose-600">{problem}</p>}
           {draftChanged && (
@@ -257,7 +333,7 @@ export default function LeadCaptureCard({ customer }) {
                 onClick={saveOffer}
                 className="h-9 px-4 rounded-full bg-slate-950 hover:bg-slate-800 text-white text-xs font-semibold cursor-pointer disabled:opacity-50"
               >
-                {saving ? 'Saving...' : 'Save offer'}
+                {saving ? 'Saving...' : 'Save'}
               </button>
               <button
                 type="button"
@@ -269,10 +345,17 @@ export default function LeadCaptureCard({ customer }) {
             </div>
           )}
 
+          {draft.mode === 'enquiry' ? (
+            <p className="text-[11px] text-slate-500">
+              Each request costs about {formatGhs(Number(smsPriceGhs || 0.05) * 2)} from your wallet: a text alert to you and a
+              thank-you text to them. Follow up from the Pipeline tab.
+            </p>
+          ) : (
           <p className="text-[11px] text-slate-500">
             Each code works once on a first order, and money off is at most half the order. Codes keep the offer they were
             given if you change it later. Texts cost about {formatGhs(smsCostPerLead)} per lead from your wallet.
           </p>
+          )}
         </div>
       )}
 
@@ -288,7 +371,7 @@ export default function LeadCaptureCard({ customer }) {
         />
       </div>
 
-      {leads.length === 0 ? (
+      {compact ? null : leads.length === 0 ? (
         <div className="rounded-2xl border border-dashed border-slate-200 p-4 text-center">
           <MessageSquare className="w-5 h-5 text-slate-400 mx-auto" />
           <div className="mt-1 text-xs font-semibold text-slate-800">No leads yet</div>

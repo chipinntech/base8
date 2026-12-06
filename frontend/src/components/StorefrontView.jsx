@@ -43,7 +43,6 @@ import {
 } from 'lucide-react';
 import { apiFetch, formatGhs } from '../api';
 import { compressImage, formatBytes } from '../utils/imageCompressor';
-import LeadCaptureCard from './LeadCaptureCard';
 
 const COLOR_PRESETS = [
   { name: 'Burgundy (Oben Signature)', primary: '#5B0B21', secondary: '#8B1E3F' },
@@ -110,7 +109,7 @@ export default function StorefrontView({
   initialTab = 'webpage',
   standaloneSection = false,
 }) {
-  const [activeTab, setActiveTab] = useState(initialTab); // 'webpage' | 'products' | 'orders' | 'leads'
+  const [activeTab, setActiveTab] = useState(initialTab); // 'webpage' | 'products' | 'orders'
   const [settingsSubTab, setSettingsSubTab] = useState('brand'); // 'brand' | 'hero' | 'delivery'
 
   useEffect(() => {
@@ -700,7 +699,7 @@ export default function StorefrontView({
             </button>
           </div>
         ) : (
-          <div className="grid grid-cols-2 sm:flex w-full sm:w-auto items-center gap-1 p-0.5 bg-slate-100 rounded-lg">
+          <div className="flex w-full sm:w-auto items-center gap-1 p-0.5 bg-slate-100 rounded-lg">
             <button
               type="button"
               onClick={() => setActiveTab('webpage')}
@@ -714,25 +713,6 @@ export default function StorefrontView({
               <span><span className="sm:hidden">Store</span><span className="hidden sm:inline">Storefront &amp; Studio</span></span>
             </button>
 
-            <button
-              type="button"
-              onClick={() => setActiveTab('leads')}
-              className={`inline-flex items-center justify-center gap-1 sm:gap-1.5 px-1.5 sm:px-3.5 py-1.5 text-[11px] sm:text-xs font-bold rounded-md transition-all cursor-pointer ${
-                activeTab === 'leads'
-                  ? 'bg-slate-900 text-white shadow-xs'
-                  : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/50'
-              }`}
-            >
-              <Gift className="w-3.5 h-3.5" />
-              <span><span className="sm:hidden">Leads</span><span className="hidden sm:inline">Lead Capture</span></span>
-              <span className={`text-[10px] px-1.5 py-0.2 rounded-full font-bold ${
-                customer?.leadCapture?.enabled
-                  ? 'bg-emerald-100 text-emerald-800'
-                  : 'bg-slate-200 text-slate-600'
-              }`}>
-                {customer?.leadCapture?.enabled ? 'On' : 'Off'}
-              </span>
-            </button>
           </div>
         )}
 
@@ -2623,14 +2603,6 @@ export default function StorefrontView({
         </div>
       )}
 
-      {/* =================================================================== */}
-      {/* TAB 4: LEAD CAPTURE (FIRST-ORDER DISCOUNT CODES & SMS FOLLOW-UP)   */}
-      {/* =================================================================== */}
-      {activeTab === 'leads' && (
-        <div className="max-w-3xl">
-          <LeadCaptureCard customer={customer} />
-        </div>
-      )}
     </div>
   );
 }

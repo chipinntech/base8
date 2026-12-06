@@ -82,9 +82,25 @@ function sanitizeCustomer(c) {
     walletBalance: Number(c.walletBalance ?? 0),
     ordersCount: Number(c.ordersCount ?? 0),
     totalSalesGhs: Number(c.totalSalesGhs ?? 0),
-    campaigns: Array.isArray(c.campaigns) ? c.campaigns : [],
+    campaigns: Array.isArray(c.campaigns) ? c.campaigns.map((camp) => withLeadCounts(camp, c.leads)) : [],
     hasMetaToken: Boolean(metaAccessToken && metaAccessToken.trim().length > 0),
   };
+}
+
+/**
+ * People who left their number because of this campaign's ad (pop-up, form) and how many of
+ * them became sales. Counted when read, so it is always right and needs no stored counter.
+ */
+function withLeadCounts(camp, leads) {
+  if (!camp || typeof camp !== 'object') return camp;
+  let count = 0;
+  let won = 0;
+  for (const l of Array.isArray(leads) ? leads : []) {
+    if (!l || l.campaignId !== camp.id) continue;
+    count += 1;
+    if (l.stage === 'won' || l.status === 'ordered') won += 1;
+  }
+  return { ...camp, capturedLeads: count, capturedLeadsWon: won };
 }
 
 function slugify(text) {
@@ -291,6 +307,163 @@ function getLeadCaptureSettings(customer) {
     discountGhs: Math.min(200, Math.max(1, Number(l.discountGhs || 10))),
     discountPercent: Math.min(50, Math.max(5, Number(l.discountPercent || 10))),
     giftText: String(l.giftText || '').trim().slice(0, 40),
+    // 'code': a first-order code for quick buys. 'enquiry': a call-back request, for high-value items
+    // (meters, solar, land) that are sold in a conversation rather than at checkout.
+    mode: l.mode === 'enquiry' ? 'enquiry' : 'code',
+    enquiryTitle: String(l.enquiryTitle || '').trim().slice(0, 60) || 'Get a free call back',
+    enquiryQuestion: String(l.enquiryQuestion || '').trim().slice(0, 80),
+    // What a typical deal is worth (e.g. 1500 for a meter). New leads start with it, so sellers
+    // only type a value when a deal is bigger or smaller.
+    defaultValueGhs: Math.max(0, Number(l.defaultValueGhs || 0)),
+  };
+}
+
+// ============================================================================
+// LEAD PIPELINE: every lead (store code, store enquiry, or added by hand) moves through stages,
+// with notes, a next follow-up date, and texts sent from the dashboard.
+// ============================================================================
+const LEAD_STAGES = ['new', 'contacted', 'qualified', 'visit', 'offer', 'won', 'lost'];
+const LEAD_SOURCES_MANUAL = ['Phone call', 'WhatsApp', 'Walk-in', 'Referral', 'Facebook or Instagram', 'Event', 'Other'];
+
+function leadStage(lead) {
+  if (LEAD_STAGES.includes(lead?.stage)) return lead.stage;
+  return lead?.status === 'ordered' ? 'won' : 'new';
+}
+
+function addLeadActivity(lead, type, text) {
+  if (!Array.isArray(lead.activity)) lead.activity = [];
+  lead.activity.unshift({
+    id: `act-${Date.now()}-${randomFrom('abcdefghjkmnpqrstuvwxyz23456789', 4)}`,
+    type,
+    text: String(text || '').slice(0, 500),
+    at: new Date().toISOString(),
+  });
+  lead.activity = lead.activity.slice(0, 100);
+  lead.updatedAt = new Date().toISOString();
+}
+
+/** SMS parts a message needs: 160 characters in one part, 153 per part when split. */
+function smsParts(text) {
+  const n = String(text || '').length;
+  return n <= 160 ? 1 : Math.ceil(n / 153);
+}
+
+// ---- Lead form: the questions asked on the form link and in the call-back pop-up ----
+const LEAD_FORM_MAX_QUESTIONS = 6;
+
+function cleanQuestions(list) {
+  if (!Array.isArray(list)) return [];
+  return list.slice(0, LEAD_FORM_MAX_QUESTIONS).map((q, i) => {
+    const type = q?.type === 'choice' ? 'choice' : 'text';
+    const options = type === 'choice'
+      ? [...new Set((Array.isArray(q.options) ? q.options : []).map((o) => String(o || '').trim().slice(0, 40)).filter(Boolean))].slice(0, 8)
+      : [];
+    return {
+      id: String(q?.id || `q${i + 1}`).replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 20) || `q${i + 1}`,
+      label: String(q?.label || '').trim().slice(0, 100),
+      type,
+      options,
+      required: Boolean(q?.required),
+    };
+  }).filter((q) => q.label && (q.type === 'text' || q.options.length >= 2));
+}
+
+function getLeadFormSettings(customer) {
+  const f = customer?.leadForm || {};
+  const store = customer?.funnel?.storeName || customer?.name || 'us';
+  return {
+    enabled: Boolean(f.enabled),
+    title: String(f.title || '').trim().slice(0, 80) || `Talk to ${store}`,
+    intro: String(f.intro || '').trim().slice(0, 300) || 'Leave your details and we will call you back.',
+    questions: Array.isArray(f.questions) ? cleanQuestions(f.questions) : [],
+  };
+}
+
+/** Questions to ask a person who wants to be contacted (form link and call-back pop-up). */
+function leadQuestions(customer) {
+  const form = getLeadFormSettings(customer);
+  if (form.questions.length) return form.questions;
+  const legacy = getLeadCaptureSettings(customer).enquiryQuestion;
+  return legacy ? [{ id: 'q1', label: legacy, type: 'text', options: [], required: false }] : [];
+}
+
+// ---- Automatic follow-up texts: a few texts on set days until the lead is won or lost ----
+const NURTURE_MAX_STEPS = 4;
+const NURTURE_DEFAULT_STEPS = [
+  { day: 1, text: 'Hello {name}, this is {store}. Thank you for your interest. When is a good time for us to call you? You can also call us on {phone}.' },
+  { day: 3, text: 'Hello {name}, {store} here. Do you have any questions? We are happy to help. Call us on {phone}.' },
+  { day: 7, text: 'Hello {name}, {store} again. We would love to help you this week. Call us on {phone} to book.' },
+];
+
+function getNurtureSettings(customer) {
+  const n = customer?.leadNurture || {};
+  const steps = Array.isArray(n.steps) ? n.steps : NURTURE_DEFAULT_STEPS;
+  return {
+    enabled: Boolean(n.enabled),
+    steps: steps
+      .slice(0, NURTURE_MAX_STEPS)
+      .map((st) => ({ day: Math.min(60, Math.max(0, Math.round(Number(st?.day) || 0))), text: String(st?.text || '').trim().slice(0, 300) }))
+      .filter((st) => st.text)
+      .sort((a, b) => a.day - b.day),
+  };
+}
+
+function startNurture(lead) {
+  lead.nurture = { on: true, step: 0, startedAt: new Date().toISOString() };
+}
+
+function nurtureText(customer, lead, template) {
+  const store = String(customer.funnel?.storeName || customer.name || 'us').trim().slice(0, 30);
+  const sellerPhone = normalizeGhanaPhone(customer.whatsappNumber || customer.phone || '');
+  const first = String(lead.name || '').split(' ')[0] || 'there';
+  const body = template
+    .replace(/\{name\}/g, first)
+    .replace(/\{store\}/g, store)
+    .replace(/\{phone\}/g, sellerPhone.length === 12 ? `0${sellerPhone.slice(3)}` : 'this number');
+  return `${body} Stop texts: ${storeLinkForLead(customer, lead)}`;
+}
+
+/** When the lead's next automatic text is due, or null. */
+function nurtureNextAt(customer, lead) {
+  if (!lead.nurture?.on || ['won', 'lost'].includes(leadStage(lead)) || lead.optedOut) return null;
+  const n = getNurtureSettings(customer);
+  if (!n.enabled) return null;
+  const st = n.steps[lead.nurture.step || 0];
+  if (!st) return null;
+  return new Date(new Date(lead.nurture.startedAt).getTime() + st.day * 86400000).toISOString();
+}
+
+/** A lead as the store owner sees it on the Leads page. */
+function leadForOwner(l, customer) {
+  return {
+    id: l.id,
+    phone: l.phone,
+    name: l.name || '',
+    kind: l.kind || (l.code ? 'code' : 'manual'),
+    code: l.code || null,
+    offer: l.code ? leadOffer(l) : null,
+    status: l.code ? (leadIsLive(l) ? 'waiting' : l.status === 'ordered' ? 'ordered' : 'expired') : null,
+    stage: leadStage(l),
+    interest: l.interest || '',
+    area: l.area || '',
+    valueGhs: Number(l.valueGhs || 0),
+    nextAt: l.nextAt || null,
+    nextNote: l.nextNote || '',
+    usedCode: Boolean(l.usedCode),
+    optedOut: Boolean(l.optedOut),
+    source: l.source || '',
+    messagesSent: Object.keys(l.sms || {}).length + Number(l.manualSmsCount || 0),
+    activity: (l.activity || []).slice(0, 50),
+    answers: Array.isArray(l.answers) ? l.answers : [],
+    nurture: {
+      on: Boolean(l.nurture?.on),
+      sent: Number(l.nurture?.step || 0),
+      total: customer ? getNurtureSettings(customer).steps.length : 0,
+      nextAt: customer ? nurtureNextAt(customer, l) : null,
+    },
+    createdAt: l.createdAt,
+    updatedAt: l.updatedAt || l.createdAt,
+    wonAt: l.wonAt || null,
   };
 }
 
@@ -367,10 +540,18 @@ function markLeadOrdered(customer, phone, orderId) {
   const p = normalizeGhanaPhone(phone || '');
   if (!p || !Array.isArray(customer.leads)) return;
   for (const lead of customer.leads) {
-    if (lead.phone === p && lead.status === 'new') {
+    if (lead.phone !== p) continue;
+    if (lead.status === 'new') {
       lead.status = 'ordered';
       lead.orderedAt = new Date().toISOString();
       lead.orderId = orderId;
+    }
+    // Any lead with this number who orders on the store counts as won
+    if (!['won', 'lost'].includes(leadStage(lead))) {
+      lead.stage = 'won';
+      lead.wonAt = new Date().toISOString();
+      lead.nextAt = null;
+      addLeadActivity(lead, 'ordered', 'Ordered on the store');
     }
   }
 }
@@ -2037,7 +2218,11 @@ app.get('/api/funnels/:slug', (req, res) => {
     })(),
     leadOffer: (() => {
       const lc = getLeadCaptureSettings(customer);
-      return lc.enabled ? offerFromSettings(lc) : null;
+      return lc.enabled && lc.mode === 'code' ? offerFromSettings(lc) : null;
+    })(),
+    leadEnquiry: (() => {
+      const lc = getLeadCaptureSettings(customer);
+      return lc.enabled && lc.mode === 'enquiry' ? { title: lc.enquiryTitle, questions: leadQuestions(customer) } : null;
     })(),
   });
 });
@@ -2052,7 +2237,7 @@ app.post('/api/funnels/:slug/capture', async (req, res) => {
   const customer = db.customers.find((c) => c.funnel?.slug === req.params.slug);
   if (!customer) return res.status(404).json({ error: 'Store not found' });
   const settings = getLeadCaptureSettings(customer);
-  if (!settings.enabled) return res.status(400).json({ error: 'This store has no offer right now.' });
+  if (!settings.enabled || settings.mode !== 'code') return res.status(400).json({ error: 'This store has no offer right now.' });
 
   const body = req.body || {};
   if (!body.consent) {
@@ -2071,6 +2256,35 @@ app.post('/api/funnels/:slug/capture', async (req, res) => {
 
   if (!Array.isArray(customer.leads)) customer.leads = [];
   const existing = customer.leads.find((l) => l.phone === phone);
+  if (existing && !existing.code) {
+    // Already in the pipeline (added by hand or asked for a call back): give that lead the code
+    const now = new Date();
+    Object.assign(existing, {
+      token: existing.token || randomFrom('abcdefghjkmnpqrstuvwxyz23456789', 10),
+      code: makeLeadCode(customer.leads),
+      offer: offerFromSettings(settings),
+      status: 'new',
+      optedOut: false,
+      expiresAt: new Date(now.getTime() + LEAD_CODE_DAYS * 86400000).toISOString(),
+      sms: existing.sms || {},
+      name: existing.name || name,
+      manual: false, // they asked for texts themselves now
+    });
+    if (leadStage(existing) === 'lost') existing.stage = 'new';
+    addLeadActivity(existing, 'created', 'Asked for a first-order code on the store');
+    let smsSent = false;
+    if (chargeSmsFromWallet(customer, 1, `Welcome code SMS (${existing.code})`)) {
+      existing.sms.day0 = now.toISOString();
+      smsSent = true;
+    }
+    await saveDb(db);
+    if (smsSent) {
+      sendGhanaSms(phone, leadSmsText(customer, existing, 'day0')).catch((err) =>
+        console.warn('[Lead SMS Notice]:', err?.message || err)
+      );
+    }
+    return res.json({ ok: true, code: existing.code, offer: existing.offer, expiresAt: existing.expiresAt, token: existing.token, smsSent });
+  }
   if (existing) {
     if (leadIsLive(existing)) {
       return res.json({ ok: true, code: existing.code, offer: leadOffer(existing), expiresAt: existing.expiresAt, token: existing.token, smsSent: false, existing: true });
@@ -2096,7 +2310,11 @@ app.post('/api/funnels/:slug/capture', async (req, res) => {
     createdAt: now.toISOString(),
     expiresAt: new Date(now.getTime() + LEAD_CODE_DAYS * 86400000).toISOString(),
     sms: {},
+    kind: 'code',
+    stage: 'new',
+    valueGhs: settings.defaultValueGhs || undefined,
   };
+  addLeadActivity(lead, 'created', `Asked for a first-order code (${lead.source})`);
 
   // The code shows on screen either way; the SMS is sent if the seller's wallet covers it
   let smsSent = false;
@@ -2156,6 +2374,170 @@ app.post('/api/funnels/:slug/stop/:token', async (req, res) => {
     await saveDb(db);
   }
   res.json({ ok: true });
+});
+
+/**
+ * A person asking to be contacted, from the store pop-up (call-back mode) or the lead form link.
+ * Both ask the same questions (the Form tab). The lead lands in the pipeline, the seller gets an SMS
+ * alert to call fast, the person gets a thank-you text, and automatic follow-up texts start if the
+ * seller has them on.
+ */
+async function takeInboundLead(req, res, customer, db, via) {
+  const ip = String(req.headers['x-forwarded-for'] || req.ip || 'client').split(',')[0].trim();
+  const settings = getLeadCaptureSettings(customer);
+  const body = req.body || {};
+  if (!body.consent) return res.status(400).json({ error: 'Please agree to be called or texted by this store.' });
+  const name = String(body.name || '').trim().slice(0, 60);
+  if (!name) return res.status(400).json({ error: 'Please enter your name.' });
+  const phone = normalizeGhanaPhone(body.phone || '');
+  if (!(phone.length === 12 && phone.startsWith('233'))) {
+    return res.status(400).json({ error: 'Enter a valid Ghana phone number, e.g. 024 123 4567.' });
+  }
+
+  // Answers to the store's questions, checked against the questions as saved
+  const questions = leadQuestions(customer);
+  const raw = body.answers && typeof body.answers === 'object' ? body.answers : {};
+  const answers = [];
+  for (const q of questions) {
+    const a = String(raw[q.id] ?? '').trim().slice(0, 200);
+    if (!a) {
+      if (q.required) return res.status(400).json({ error: `Please answer: ${q.label}` });
+      continue;
+    }
+    if (q.type === 'choice' && !q.options.includes(a)) return res.status(400).json({ error: `Pick an answer for: ${q.label}` });
+    answers.push({ question: q.label, answer: a });
+  }
+  // Older pop-ups sent one answer and an area
+  const legacyAnswer = String(body.answer || '').trim().slice(0, 200);
+  if (legacyAnswer && answers.length === 0) answers.push({ question: settings.enquiryQuestion || 'Details', answer: legacyAnswer });
+  const area = String(body.area || '').trim().slice(0, 60);
+  const answerLine = [...answers.map((a) => a.answer), area].filter(Boolean).join(' · ');
+
+  const attr = body.attribution && typeof body.attribution === 'object' ? body.attribution : {};
+  const campaignId = String(attr.b8c || '').trim().slice(0, 60);
+  const campaign = campaignId ? (customer.campaigns || []).find((c) => c.id === campaignId) : null;
+  const source = campaign ? `Meta ad: ${campaign.name}` : via === 'form' ? 'Lead form' : 'Store pop-up';
+  const what = via === 'form' ? 'Filled the lead form' : 'Asked for a call back';
+
+  if (!Array.isArray(customer.leads)) customer.leads = [];
+  let lead = customer.leads.find((l) => l.phone === phone);
+  const repeat = Boolean(lead);
+  const askedLately = repeat && Date.now() - new Date(lead.lastEnquiryAt || 0).getTime() < 3600000;
+  if (lead) {
+    // Asked again: bring the lead back to the top and reopen it if it was lost
+    if (leadStage(lead) === 'lost') lead.stage = 'new';
+    if (!lead.name) lead.name = name;
+    if (answers.length) lead.answers = answers;
+    if (answerLine && !lead.interest) lead.interest = answerLine.slice(0, 200);
+    if (area && !lead.area) lead.area = area;
+    if (campaign && !lead.campaignId) lead.campaignId = campaign.id;
+    lead.optedOut = false;
+    addLeadActivity(lead, 'created', `${what} again${answerLine ? `: ${answerLine}` : ''}`);
+    customer.leads = [lead, ...customer.leads.filter((l) => l !== lead)];
+  } else {
+    lead = {
+      id: `lead-${Date.now()}-${randomFrom('abcdefghjkmnpqrstuvwxyz23456789', 4)}`,
+      token: randomFrom('abcdefghjkmnpqrstuvwxyz23456789', 10),
+      phone,
+      name,
+      kind: via === 'form' ? 'form' : 'enquiry',
+      status: 'enquiry',
+      stage: 'new',
+      valueGhs: settings.defaultValueGhs || undefined,
+      interest: answerLine.slice(0, 200),
+      answers,
+      area,
+      optedOut: false,
+      campaignId: campaign ? campaign.id : undefined,
+      source,
+      createdAt: new Date().toISOString(),
+      sms: {},
+    };
+    addLeadActivity(lead, 'created', `${what} (${source})${answerLine ? `: ${answerLine}` : ''}`);
+    customer.leads.unshift(lead);
+    customer.leads = customer.leads.slice(0, LEADS_MAX_PER_STORE);
+  }
+  if (!lead.nurture?.on && getNurtureSettings(customer).enabled && !['won', 'lost'].includes(leadStage(lead))) {
+    startNurture(lead);
+  }
+
+  lead.lastEnquiryAt = new Date().toISOString();
+  const store = String(customer.funnel?.storeName || customer.name || 'The store').trim().slice(0, 30);
+  const sellerPhone = normalizeGhanaPhone(customer.whatsappNumber || customer.phone || '');
+  const texts = [];
+  if (!askedLately && sellerPhone.length === 12 && chargeSmsFromWallet(customer, 1, `New lead alert (${name})`)) {
+    const detail = answerLine ? ` ${answerLine.slice(0, 70)}.` : '';
+    texts.push([sellerPhone, `Base 8: ${name} (0${phone.slice(3)}) wants a call back.${detail} Call them today.`.slice(0, 160)]);
+  }
+  if (!repeat && chargeSmsFromWallet(customer, 1, `Lead thank-you SMS (${name})`)) {
+    lead.sms.enquiry = new Date().toISOString();
+    texts.push([phone, `${store}: thanks ${name.split(' ')[0].slice(0, 20)}, we got your request and will call you soon on this number.`]);
+  }
+  await saveDb(db);
+  for (const [to, text] of texts) {
+    sendGhanaSms(to, text).catch((err) => console.warn('[Lead SMS Notice]:', err?.message || err));
+  }
+  const eventId = `${lead.id}-${Date.now()}`;
+  sendMetaConversionEvent(customer, {
+    eventName: 'CompleteRegistration',
+    eventId,
+    customerPhone: phone,
+    customerName: name,
+    externalId: phone,
+    fbc: String(attr.fbc || '').slice(0, 200) || undefined,
+    fbp: String(attr.fbp || '').slice(0, 200) || undefined,
+    sourceUrl: String(attr.landingUrl || '').slice(0, 500) || undefined,
+    clientIp: ip,
+    userAgent: String(req.headers['user-agent'] || '').slice(0, 400) || undefined,
+  }).catch((err) => console.error('[CAPI Lead Error]:', err?.message || err));
+
+  return res.json({ ok: true, repeat, eventId });
+}
+
+// Call-back request from the store pop-up
+app.post('/api/funnels/:slug/enquiry', async (req, res) => {
+  const ip = String(req.headers['x-forwarded-for'] || req.ip || 'client').split(',')[0].trim();
+  if (isRateLimited(`enquiry:${ip}`, 20, 600000)) {
+    return res.status(429).json({ error: 'Too many tries. Please wait a few minutes.' });
+  }
+  const db = readDb();
+  const customer = db.customers.find((c) => c.funnel?.slug === req.params.slug);
+  if (!customer) return res.status(404).json({ error: 'Store not found' });
+  const settings = getLeadCaptureSettings(customer);
+  if (!settings.enabled || settings.mode !== 'enquiry') {
+    return res.status(400).json({ error: 'This store is not taking call-back requests right now.' });
+  }
+  return takeInboundLead(req, res, customer, db, 'popup');
+});
+
+// The lead form link (/form/<store>): shared in ads, bios and WhatsApp status
+app.get('/api/funnels/:slug/form', (req, res) => {
+  const db = readDb();
+  const customer = db.customers.find((c) => c.funnel?.slug === req.params.slug);
+  if (!customer) return res.status(404).json({ error: 'Store not found' });
+  const form = getLeadFormSettings(customer);
+  if (!form.enabled) return res.status(404).json({ error: 'This form is not open right now.' });
+  res.json({
+    storeName: customer.funnel?.storeName || customer.name,
+    logoUrl: customer.funnel?.logoUrl || '',
+    primaryColor: customer.funnel?.primaryColor || '',
+    metaPixelId: hasDedicatedPixel(customer) ? resolvePixelId(customer) : '',
+    title: form.title,
+    intro: form.intro,
+    questions: form.questions,
+  });
+});
+
+app.post('/api/funnels/:slug/form', async (req, res) => {
+  const ip = String(req.headers['x-forwarded-for'] || req.ip || 'client').split(',')[0].trim();
+  if (isRateLimited(`form:${ip}`, 20, 600000)) {
+    return res.status(429).json({ error: 'Too many tries. Please wait a few minutes.' });
+  }
+  const db = readDb();
+  const customer = db.customers.find((c) => c.funnel?.slug === req.params.slug);
+  if (!customer) return res.status(404).json({ error: 'Store not found' });
+  if (!getLeadFormSettings(customer).enabled) return res.status(400).json({ error: 'This form is not open right now.' });
+  return takeInboundLead(req, res, customer, db, 'form');
 });
 
 app.post('/api/funnels/:slug/lead', (req, res) => {
@@ -2542,10 +2924,24 @@ app.patch('/api/customers/:id/growth-settings', async (req, res) => {
   if (body.productCostGhs !== undefined) next.productCostGhs = Math.max(0, Number(body.productCostGhs) || 0);
   if (body.deliveryCostGhs !== undefined) next.deliveryCostGhs = Math.max(0, Number(body.deliveryCostGhs) || 0);
   db.customers[idx].growthSettings = next;
-  const leadKeys = ['leadCaptureEnabled', 'leadOfferType', 'leadDiscountGhs', 'leadDiscountPercent', 'leadGiftText'];
+  const leadKeys = [
+    'leadCaptureEnabled', 'leadOfferType', 'leadDiscountGhs', 'leadDiscountPercent', 'leadGiftText',
+    'leadMode', 'leadEnquiryTitle', 'leadEnquiryQuestion', 'leadDefaultValueGhs',
+  ];
   if (leadKeys.some((k) => body[k] !== undefined)) {
     const lc = { ...(db.customers[idx].leadCapture || {}) };
     if (body.leadCaptureEnabled !== undefined) lc.enabled = Boolean(body.leadCaptureEnabled);
+    if (body.leadMode !== undefined) {
+      if (!['code', 'enquiry'].includes(body.leadMode)) return res.status(400).json({ error: 'Pick what visitors get.' });
+      lc.mode = body.leadMode;
+    }
+    if (body.leadEnquiryTitle !== undefined) lc.enquiryTitle = String(body.leadEnquiryTitle || '').trim().slice(0, 60);
+    if (body.leadEnquiryQuestion !== undefined) lc.enquiryQuestion = String(body.leadEnquiryQuestion || '').trim().slice(0, 80);
+    if (body.leadDefaultValueGhs !== undefined) {
+      const v = Number(body.leadDefaultValueGhs || 0);
+      if (!Number.isFinite(v) || v < 0 || v > 10000000) return res.status(400).json({ error: 'Enter a deal value in cedis.' });
+      lc.defaultValueGhs = Math.round(v * 100) / 100;
+    }
     if (body.leadOfferType !== undefined) {
       if (!LEAD_OFFER_TYPES.includes(body.leadOfferType)) return res.status(400).json({ error: 'Pick an offer type.' });
       lc.offerType = body.leadOfferType;
@@ -2566,34 +2962,347 @@ app.patch('/api/customers/:id/growth-settings', async (req, res) => {
   });
 });
 
+async function ownedStoreOr403(req, res, db, action) {
+  const customer = db.customers.find((c) => c.id === req.params.id);
+  if (!customer) {
+    res.status(404).json({ error: 'Customer not found' });
+    return null;
+  }
+  if (!(await requireStoreOwner(req, customer))) {
+    res.status(403).json({ error: `Sign in as the store owner to ${action}.` });
+    return null;
+  }
+  return customer;
+}
+
 app.get('/api/customers/:id/leads', async (req, res) => {
   const db = readDb();
-  const customer = db.customers.find((c) => c.id === req.params.id);
-  if (!customer) return res.status(404).json({ error: 'Customer not found' });
-  if (!(await requireStoreOwner(req, customer))) {
-    return res.status(403).json({ error: 'Sign in as the store owner to see leads.' });
-  }
-  const leads = (customer.leads || []).slice(0, 50).map((l) => ({
-    id: l.id,
-    phone: l.phone,
-    name: l.name,
-    code: l.code,
-    offer: leadOffer(l),
-    status: leadIsLive(l) ? 'waiting' : l.status === 'ordered' ? 'ordered' : 'expired',
-    usedCode: Boolean(l.usedCode),
-    optedOut: Boolean(l.optedOut),
-    source: l.source,
-    messagesSent: Object.keys(l.sms || {}).length,
-    createdAt: l.createdAt,
-  }));
+  const customer = await ownedStoreOr403(req, res, db, 'see leads');
+  if (!customer) return;
   res.json({
     settings: getLeadCaptureSettings(customer),
     summary: summarizeLeads(customer),
-    leads,
+    leads: (customer.leads || []).slice(0, 500).map((l) => leadForOwner(l, customer)),
+    stages: LEAD_STAGES,
+    manualSources: LEAD_SOURCES_MANUAL,
+    form: getLeadFormSettings(customer),
+    nurture: getNurtureSettings(customer),
     smsPriceGhs: SMS_PRICE_GHS,
     walletBalance: Number(customer.walletBalance || 0),
   });
 });
+
+function orderItemsText(o) {
+  if (Array.isArray(o?.items)) {
+    return o.items
+      .map((i) => {
+        const name = String(i?.name || i?.productName || i?.title || '').trim();
+        const qty = Number(i?.quantity || 1);
+        return name ? (qty > 1 ? `${qty} × ${name}` : name) : '';
+      })
+      .filter(Boolean)
+      .join(', ');
+  }
+  return String(o?.items || '').trim();
+}
+
+/**
+ * Everyone who has bought: store orders (not cancelled) grouped by phone, plus leads marked Won
+ * that never placed a store order (e.g. a meter sold after a visit).
+ */
+function buildBuyers(customer) {
+  const byKey = new Map();
+  const leads = Array.isArray(customer.leads) ? customer.leads : [];
+  const leadByPhone = new Map(leads.filter((l) => l?.phone).map((l) => [l.phone, l]));
+  const get = (key, seed) => {
+    if (!byKey.has(key)) {
+      byKey.set(key, { phone: '', name: '', area: '', orders: 0, spentGhs: 0, firstAt: '', lastAt: '', lastItems: '', from: '', leadId: '', ...seed });
+    }
+    return byKey.get(key);
+  };
+  const touch = (b, at) => {
+    if (!at) return;
+    if (!b.firstAt || at < b.firstAt) b.firstAt = at;
+    if (!b.lastAt || at > b.lastAt) b.lastAt = at;
+  };
+
+  const orders = Array.isArray(customer.funnel?.ordersList) ? customer.funnel.ordersList : [];
+  // Oldest first, so name, area and "came from" come from their first order and later orders update "last"
+  const sorted = [...orders].filter((o) => o && String(o.status || '') !== 'Cancelled').sort((a, b) => String(a.createdAt || '').localeCompare(String(b.createdAt || '')));
+  for (const o of sorted) {
+    const phone = normalizeGhanaPhone(o.customerPhone || '');
+    const validPhone = phone.length === 12 && phone !== '233240000000';
+    const name = String(o.customerName || '').trim();
+    if (!validPhone && !name) continue;
+    const b = get(validPhone ? phone : `name:${name.toLowerCase()}`, { phone: validPhone ? phone : '' });
+    if (name && !b.name) b.name = name;
+    const place = String(o.location || '').trim();
+    if (place && !b.area) b.area = place;
+    if (!b.from) b.from = String(o.source || 'Store order');
+    b.orders += 1;
+    b.spentGhs += Number(o.amountGhs || 0);
+    b.lastItems = orderItemsText(o) || b.lastItems;
+    touch(b, String(o.createdAt || ''));
+  }
+
+  for (const l of leads) {
+    if (!l || leadStage(l) !== 'won' || !l.phone) continue;
+    const b = get(l.phone, { phone: l.phone });
+    if (!b.name) b.name = l.name || '';
+    if (!b.area) b.area = l.area || '';
+    b.from = l.source || b.from;
+    b.leadId = l.id;
+    if (b.orders === 0) {
+      // Sold outside the store: the deal value is what they paid
+      b.orders = 1;
+      b.spentGhs += Number(l.valueGhs || 0);
+      b.lastItems = l.interest || b.lastItems;
+      touch(b, String(l.wonAt || l.updatedAt || l.createdAt || ''));
+    }
+  }
+  for (const b of byKey.values()) {
+    if (!b.leadId && b.phone && leadByPhone.has(b.phone)) b.leadId = leadByPhone.get(b.phone).id;
+    b.spentGhs = Math.round(b.spentGhs * 100) / 100;
+  }
+  return [...byKey.values()].sort((a, b) => String(b.lastAt).localeCompare(String(a.lastAt)));
+}
+
+app.get('/api/customers/:id/buyers', async (req, res) => {
+  const db = readDb();
+  const customer = await ownedStoreOr403(req, res, db, 'see your customers');
+  if (!customer) return;
+  const buyers = buildBuyers(customer);
+  const monthAgo = new Date(Date.now() - 30 * 86400000).toISOString();
+  res.json({
+    buyers: buyers.slice(0, 1000),
+    summary: {
+      count: buyers.length,
+      repeat: buyers.filter((b) => b.orders > 1).length,
+      spentGhs: Math.round(buyers.reduce((s, b) => s + b.spentGhs, 0) * 100) / 100,
+      newThisMonth: buyers.filter((b) => b.firstAt >= monthAgo).length,
+    },
+  });
+});
+
+/** Read the editable pipeline fields from a request body into `lead`. Returns an error string or ''. */
+function applyLeadFields(lead, body) {
+  if (body.name !== undefined) lead.name = String(body.name || '').trim().slice(0, 60);
+  if (body.interest !== undefined) lead.interest = String(body.interest || '').trim().slice(0, 200);
+  if (body.area !== undefined) lead.area = String(body.area || '').trim().slice(0, 60);
+  if (body.valueGhs !== undefined) {
+    const v = Number(body.valueGhs || 0);
+    if (!Number.isFinite(v) || v < 0 || v > 10000000) return 'Enter a deal value in cedis.';
+    lead.valueGhs = Math.round(v * 100) / 100;
+  }
+  if (body.nextAt !== undefined) {
+    if (body.nextAt === null || body.nextAt === '') {
+      lead.nextAt = null;
+      lead.nextNote = '';
+    } else {
+      const t = new Date(body.nextAt);
+      if (Number.isNaN(t.getTime())) return 'Pick a follow-up date.';
+      lead.nextAt = t.toISOString();
+    }
+  }
+  if (body.nextNote !== undefined) lead.nextNote = String(body.nextNote || '').trim().slice(0, 120);
+  return '';
+}
+
+function stageLabel(stage) {
+  return {
+    new: 'New', contacted: 'Contacted', qualified: 'Qualified', visit: 'Visit booked',
+    offer: 'Offer made', won: 'Won', lost: 'Lost',
+  }[stage] || stage;
+}
+
+// Add a lead by hand: a phone call, a walk-in, a referral, a DM
+app.post('/api/customers/:id/leads', async (req, res) => {
+  const db = readDb();
+  const customer = await ownedStoreOr403(req, res, db, 'add leads');
+  if (!customer) return;
+  const body = req.body || {};
+  const phone = normalizeGhanaPhone(body.phone || '');
+  if (!(phone.length === 12 && phone.startsWith('233'))) {
+    return res.status(400).json({ error: 'Enter a valid Ghana phone number, e.g. 024 123 4567.' });
+  }
+  if (!String(body.name || '').trim()) return res.status(400).json({ error: 'Enter their name.' });
+  if (!Array.isArray(customer.leads)) customer.leads = [];
+  const existing = customer.leads.find((l) => l.phone === phone);
+  if (existing) {
+    return res.status(409).json({ error: 'This number is already in your leads.', leadId: existing.id });
+  }
+  const stage = LEAD_STAGES.includes(body.stage) ? body.stage : 'new';
+  const source = String(body.source || '').trim().slice(0, 40) || 'Added by hand';
+  const lead = {
+    id: `lead-${Date.now()}-${randomFrom('abcdefghjkmnpqrstuvwxyz23456789', 4)}`,
+    token: randomFrom('abcdefghjkmnpqrstuvwxyz23456789', 10),
+    phone,
+    kind: 'manual',
+    manual: true,
+    status: 'manual',
+    stage,
+    optedOut: false,
+    source,
+    createdAt: new Date().toISOString(),
+    sms: {},
+  };
+  const noValue = body.valueGhs === undefined || body.valueGhs === null || body.valueGhs === '';
+  const problem = applyLeadFields(lead, noValue ? { ...body, valueGhs: getLeadCaptureSettings(customer).defaultValueGhs } : body);
+  if (problem) return res.status(400).json({ error: problem });
+  if (stage === 'won') lead.wonAt = lead.createdAt;
+  addLeadActivity(lead, 'created', source === 'Added by hand' ? source : `Added by hand (${source})`);
+  const note = String(body.note || '').trim().slice(0, 500);
+  if (note) addLeadActivity(lead, 'note', note);
+  customer.leads.unshift(lead);
+  customer.leads = customer.leads.slice(0, LEADS_MAX_PER_STORE);
+  await saveDb(db);
+  res.json({ lead: leadForOwner(lead, customer) });
+});
+
+// Move a lead along, edit its details, set the next follow-up, or add a note
+app.patch('/api/customers/:id/leads/:leadId', async (req, res) => {
+  const db = readDb();
+  const customer = await ownedStoreOr403(req, res, db, 'update leads');
+  if (!customer) return;
+  const lead = (customer.leads || []).find((l) => l.id === req.params.leadId);
+  if (!lead) return res.status(404).json({ error: 'Lead not found' });
+  const body = req.body || {};
+
+  const before = { nextAt: lead.nextAt || null };
+  const problem = applyLeadFields(lead, body);
+  if (problem) return res.status(400).json({ error: problem });
+
+  if (body.stage !== undefined) {
+    if (!LEAD_STAGES.includes(body.stage)) return res.status(400).json({ error: 'Pick a stage.' });
+    const from = leadStage(lead);
+    if (from !== body.stage) {
+      lead.stage = body.stage;
+      if (body.stage === 'won') lead.wonAt = new Date().toISOString();
+      if (body.stage === 'won' || body.stage === 'lost') lead.nextAt = null;
+      const reason = body.stage === 'lost' ? String(body.lostReason || '').trim().slice(0, 120) : '';
+      if (reason) lead.lostReason = reason;
+      addLeadActivity(lead, 'stage', `${stageLabel(from)} → ${stageLabel(body.stage)}${reason ? ` (${reason})` : ''}`);
+    }
+  }
+  if (body.nextAt !== undefined && (lead.nextAt || null) !== before.nextAt) {
+    addLeadActivity(
+      lead,
+      'followup',
+      lead.nextAt
+        ? `Follow-up set for ${new Date(lead.nextAt).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short' })}${lead.nextNote ? `: ${lead.nextNote}` : ''}`
+        : 'Follow-up cleared'
+    );
+  }
+  if (body.nurture !== undefined) {
+    if (body.nurture && !lead.nurture?.on) {
+      if (lead.optedOut) return res.status(400).json({ error: 'This person stopped texts from your store.' });
+      startNurture(lead);
+      addLeadActivity(lead, 'nurture', 'Automatic follow-up texts started');
+    } else if (!body.nurture && lead.nurture?.on) {
+      lead.nurture = { ...lead.nurture, on: false, stoppedAt: new Date().toISOString() };
+      addLeadActivity(lead, 'nurture', 'Automatic follow-up texts stopped');
+    }
+  }
+  const note = String(body.note || '').trim().slice(0, 500);
+  if (note) addLeadActivity(lead, 'note', note);
+  lead.updatedAt = new Date().toISOString();
+  await saveDb(db);
+  res.json({ lead: leadForOwner(lead, customer) });
+});
+
+// The lead form: on or off, title, intro and up to 6 questions
+app.patch('/api/customers/:id/lead-form', async (req, res) => {
+  const db = readDb();
+  const customer = await ownedStoreOr403(req, res, db, 'change the lead form');
+  if (!customer) return;
+  const body = req.body || {};
+  const next = { ...(customer.leadForm || {}) };
+  if (body.enabled !== undefined) next.enabled = Boolean(body.enabled);
+  if (body.title !== undefined) next.title = String(body.title || '').trim().slice(0, 80);
+  if (body.intro !== undefined) next.intro = String(body.intro || '').trim().slice(0, 300);
+  if (body.questions !== undefined) {
+    if (!Array.isArray(body.questions)) return res.status(400).json({ error: 'Questions must be a list.' });
+    for (const q of body.questions) {
+      if (!String(q?.label || '').trim()) return res.status(400).json({ error: 'Every question needs some words.' });
+      if (q?.type === 'choice') {
+        const opts = (Array.isArray(q.options) ? q.options : []).map((o) => String(o || '').trim()).filter(Boolean);
+        if (opts.length < 2) return res.status(400).json({ error: `Give at least 2 answers to pick from for: ${String(q.label).trim()}` });
+      }
+    }
+    if (body.questions.length > LEAD_FORM_MAX_QUESTIONS) {
+      return res.status(400).json({ error: `Keep it to ${LEAD_FORM_MAX_QUESTIONS} questions or fewer.` });
+    }
+    next.questions = cleanQuestions(body.questions);
+  }
+  customer.leadForm = next;
+  await saveDb(db);
+  res.json({ form: getLeadFormSettings(customer) });
+});
+
+// Automatic follow-up texts: on or off, and the texts with the day each one goes out
+app.patch('/api/customers/:id/lead-nurture', async (req, res) => {
+  const db = readDb();
+  const customer = await ownedStoreOr403(req, res, db, 'change follow-up texts');
+  if (!customer) return;
+  const body = req.body || {};
+  const next = { ...(customer.leadNurture || {}) };
+  if (body.enabled !== undefined) next.enabled = Boolean(body.enabled);
+  if (body.steps !== undefined) {
+    if (!Array.isArray(body.steps) || body.steps.length === 0) return res.status(400).json({ error: 'Add at least one text.' });
+    if (body.steps.length > NURTURE_MAX_STEPS) return res.status(400).json({ error: `Keep it to ${NURTURE_MAX_STEPS} texts or fewer.` });
+    for (const st of body.steps) {
+      if (!String(st?.text || '').trim()) return res.status(400).json({ error: 'A text is empty.' });
+      if (String(st.text).trim().length > 300) return res.status(400).json({ error: 'Keep each text under 300 characters.' });
+      const d = Number(st?.day);
+      if (!Number.isFinite(d) || d < 0 || d > 60) return res.status(400).json({ error: 'Pick a day from 0 to 60.' });
+    }
+    next.steps = body.steps.map((st) => ({ day: Math.round(Number(st.day)), text: String(st.text).trim() }));
+  }
+  customer.leadNurture = next;
+  await saveDb(db);
+  res.json({ nurture: getNurtureSettings(customer) });
+});
+
+// Text one lead from the dashboard (charged from the wallet like other SMS)
+app.post('/api/customers/:id/leads/:leadId/sms', async (req, res) => {
+  const db = readDb();
+  const customer = await ownedStoreOr403(req, res, db, 'text leads');
+  if (!customer) return;
+  const lead = (customer.leads || []).find((l) => l.id === req.params.leadId);
+  if (!lead) return res.status(404).json({ error: 'Lead not found' });
+  if (lead.optedOut) return res.status(400).json({ error: 'This person stopped texts from your store.' });
+  const text = String(req.body?.message || '').trim();
+  if (!text) return res.status(400).json({ error: 'Write a message.' });
+  if (text.length > 459) return res.status(400).json({ error: 'Keep the message under 459 characters (3 SMS).' });
+  const parts = smsParts(text);
+  if (!chargeSmsFromWallet(customer, parts, `SMS to lead ${lead.name || lead.phone}`)) {
+    return res.status(402).json({ error: `Your wallet needs at least ${formatGhsPlain(SMS_PRICE_GHS * parts)} to send this.` });
+  }
+  lead.manualSmsCount = Number(lead.manualSmsCount || 0) + 1;
+  addLeadActivity(lead, 'sms', text);
+  if (leadStage(lead) === 'new') {
+    lead.stage = 'contacted';
+    addLeadActivity(lead, 'stage', 'New → Contacted');
+  }
+  await saveDb(db);
+  sendGhanaSms(lead.phone, text).catch((err) => console.warn('[Lead SMS Notice]:', err?.message || err));
+  res.json({ lead: leadForOwner(lead, customer), costGhs: Number((SMS_PRICE_GHS * parts).toFixed(2)), walletBalance: Number(customer.walletBalance || 0) });
+});
+
+app.delete('/api/customers/:id/leads/:leadId', async (req, res) => {
+  const db = readDb();
+  const customer = await ownedStoreOr403(req, res, db, 'delete leads');
+  if (!customer) return;
+  const before = (customer.leads || []).length;
+  customer.leads = (customer.leads || []).filter((l) => l.id !== req.params.leadId);
+  if (customer.leads.length === before) return res.status(404).json({ error: 'Lead not found' });
+  await saveDb(db);
+  res.json({ ok: true });
+});
+
+function formatGhsPlain(n) {
+  return `GHS ${Number(n || 0).toFixed(2)}`;
+}
 
 function getBroadcastRecipients(customer, audience) {
   const orders = Array.isArray(customer?.funnel?.ordersList) ? customer.funnel.ordersList : [];
@@ -2606,9 +3315,10 @@ function getBroadcastRecipients(customer, audience) {
     if (p.length === 12 && p.startsWith('233')) phones.add(p);
   }
   if (audience === 'all') {
-    // People who asked for texts through lead capture, unless they stopped them
+    // People who asked for a code (and texts) on the store, unless they stopped them. Not call-back
+    // requests or leads added by hand: they did not sign up for offers.
     for (const l of customer?.leads || []) {
-      if (l?.phone && !l.optedOut) phones.add(l.phone);
+      if (l?.phone && !l.optedOut && l.code && !l.manual) phones.add(l.phone);
     }
   }
   return [...phones];
@@ -2739,7 +3449,7 @@ async function runLeadFollowUps() {
   for (const customer of db.customers) {
     if (!getLeadCaptureSettings(customer).enabled) continue;
     for (const lead of customer.leads || []) {
-      if (!leadIsLive(lead) || lead.optedOut) continue;
+      if (!leadIsLive(lead) || lead.optedOut || leadStage(lead) === 'lost') continue;
       const ageDays = (Date.now() - new Date(lead.createdAt || 0).getTime()) / 86400000;
       let step = '';
       if (ageDays >= 5 && ageDays < LEAD_CODE_DAYS && !lead.sms?.day5) step = 'day5';
@@ -2752,6 +3462,73 @@ async function runLeadFollowUps() {
         console.warn('[Lead Follow-up SMS Notice]:', err?.message || err)
       );
     }
+  }
+  if (changed) await saveDb(db);
+}
+
+/**
+ * Automatic follow-up texts: each lead with them on gets the store's texts on their days, one at a
+ * time, 08:00–20:00 Ghana time. They stop when the lead is won or lost, stops texts, or the seller
+ * turns them off. Each text carries a stop link.
+ */
+async function runLeadNurture() {
+  const hourGh = new Date().getUTCHours();
+  if (hourGh < 8 || hourGh >= 20) return;
+  const db = readDb();
+  let changed = false;
+  for (const customer of db.customers) {
+    const n = getNurtureSettings(customer);
+    if (!n.enabled || n.steps.length === 0) continue;
+    for (const lead of customer.leads || []) {
+      const dueAt = nurtureNextAt(customer, lead);
+      if (!dueAt || new Date(dueAt).getTime() > Date.now()) continue;
+      const step = lead.nurture.step || 0;
+      const text = nurtureText(customer, lead, n.steps[step].text);
+      if (!chargeSmsFromWallet(customer, smsParts(text), `Follow-up text ${step + 1} to ${lead.name || lead.phone}`)) break;
+      lead.nurture = { ...lead.nurture, step: step + 1, lastSentAt: new Date().toISOString() };
+      addLeadActivity(lead, 'sms', `Automatic text ${step + 1} of ${n.steps.length}: ${text}`);
+      changed = true;
+      sendGhanaSms(lead.phone, text).catch((err) => console.warn('[Lead Nurture SMS Notice]:', err?.message || err));
+    }
+  }
+  if (changed) await saveDb(db);
+}
+
+/**
+ * Morning reminder to the seller: one SMS a day, only when something needs them: follow-ups due
+ * today or overdue, and call-back requests or hand-added leads nobody has touched for a day.
+ */
+async function runLeadReminders() {
+  const now = new Date();
+  const hourGh = now.getUTCHours();
+  if (hourGh < 8 || hourGh >= 20) return;
+  const today = now.toISOString().slice(0, 10);
+  const endOfToday = new Date(`${today}T23:59:59.999Z`).getTime();
+  const db = readDb();
+  let changed = false;
+  for (const customer of db.customers) {
+    if (customer.leadReminderSentOn === today) continue;
+    const open = (customer.leads || []).filter((l) => !['won', 'lost'].includes(leadStage(l)));
+    const due = open.filter((l) => l.nextAt && new Date(l.nextAt).getTime() <= endOfToday);
+    const waiting = open.filter(
+      (l) =>
+        (l.kind === 'enquiry' || l.kind === 'manual') &&
+        leadStage(l) === 'new' &&
+        !l.nextAt &&
+        now.getTime() - new Date(l.updatedAt || l.createdAt || 0).getTime() > 86400000
+    );
+    if (due.length === 0 && waiting.length === 0) continue;
+    const sellerPhone = normalizeGhanaPhone(customer.whatsappNumber || customer.phone || '');
+    if (sellerPhone.length !== 12) continue;
+    customer.leadReminderSentOn = today; // once a day, even if the wallet is empty
+    changed = true;
+    if (!chargeSmsFromWallet(customer, 1, 'Daily lead follow-up reminder')) continue;
+    const names = [...due, ...waiting].slice(0, 3).map((l) => (l.name || `0${l.phone.slice(3)}`).split(' ')[0]).join(', ');
+    const parts = [];
+    if (due.length) parts.push(`${due.length} follow-up${due.length === 1 ? '' : 's'} due`);
+    if (waiting.length) parts.push(`${waiting.length} new lead${waiting.length === 1 ? '' : 's'} waiting for a call`);
+    const text = `Base 8: ${parts.join(' and ')} today (${names}). Open Leads in your dashboard.`.slice(0, 160);
+    sendGhanaSms(sellerPhone, text).catch((err) => console.warn('[Lead Reminder SMS Notice]:', err?.message || err));
   }
   if (changed) await saveDb(db);
 }
@@ -2848,6 +3625,8 @@ async function runAutoRules() {
 if (String(process.env.DISABLE_GROWTH_JOBS || '').toLowerCase() !== 'true') {
   setInterval(() => runOrderFollowUps().catch((e) => console.warn('[Follow-up Job]:', e.message)), 15 * 60 * 1000);
   setInterval(() => runLeadFollowUps().catch((e) => console.warn('[Lead Follow-up Job]:', e.message)), 30 * 60 * 1000);
+  setInterval(() => runLeadReminders().catch((e) => console.warn('[Lead Reminder Job]:', e.message)), 30 * 60 * 1000);
+  setInterval(() => runLeadNurture().catch((e) => console.warn('[Lead Nurture Job]:', e.message)), 30 * 60 * 1000);
   setInterval(() => runAutoRules().catch((e) => console.warn('[Auto-rules Job]:', e.message)), 60 * 60 * 1000);
 }
 
