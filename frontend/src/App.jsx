@@ -9,8 +9,10 @@ import {
   Plus,
   Radio,
   RefreshCw,
+  ShoppingBag,
   SlidersHorizontal,
   Store,
+  Truck,
   X,
 } from 'lucide-react';
 import { apiFetch } from './api';
@@ -221,9 +223,18 @@ function MainApp() {
       customers[0] ||
       null;
 
+    const productsCount = Array.isArray(activeCustomer?.funnel?.products)
+      ? activeCustomer.funnel.products.length
+      : 0;
+    const ordersCount = Array.isArray(activeCustomer?.funnel?.ordersList)
+      ? activeCustomer.funnel.ordersList.length
+      : 0;
+
     const navItems = [
       { id: 'owner', label: 'Dashboard', short: 'Home', icon: LayoutDashboard, badge: null },
       { id: 'campaigns', label: 'Campaigns', short: 'Ads', icon: Megaphone, badge: 'Meta' },
+      { id: 'products', label: 'Products', short: 'Products', icon: ShoppingBag, badge: productsCount > 0 ? String(productsCount) : null },
+      { id: 'orders', label: 'Orders', short: 'Orders', icon: Truck, badge: ordersCount > 0 ? String(ordersCount) : null },
       { id: 'storefront', label: 'Webpage & Store', short: 'Store', icon: Store, badge: 'Live' },
       { id: 'meta', label: 'Meta API & Pixel', short: 'Meta', icon: Radio, badge: null },
       { id: 'settings', label: 'Settings', short: 'Settings', icon: SlidersHorizontal, badge: null },
@@ -556,10 +567,12 @@ function MainApp() {
               />
             )}
 
-            {(activeTab === 'storefront' || activeTab === 'funnel') && (
+            {(activeTab === 'storefront' || activeTab === 'funnel' || activeTab === 'products' || activeTab === 'orders') && (
               <StorefrontView
                 customer={activeCustomer}
                 onCustomerUpdated={handleCustomerUpdated}
+                initialTab={activeTab === 'products' ? 'products' : activeTab === 'orders' ? 'orders' : 'webpage'}
+                standaloneSection={activeTab === 'products' || activeTab === 'orders'}
               />
             )}
 
@@ -585,7 +598,9 @@ function MainApp() {
             aria-label="Main"
           >
             <div className="grid grid-cols-5 max-w-xl mx-auto">
-              {navItems.map((item) => {
+              {navItems
+                .filter((item) => !['meta', 'settings'].includes(item.id))
+                .map((item) => {
                 const Icon = item.icon;
                 const isActive = activeTab === item.id || (item.id === 'storefront' && activeTab === 'funnel');
                 return (
