@@ -51,6 +51,15 @@ export function AuthProvider({ children }) {
             setSession(currentSession);
             setUser(currentSession.user);
             await syncMerchantProfile(currentSession.user);
+          } else if (mounted) {
+            // Signed in with a Base 8 account (not Supabase): restore it so a reload keeps you signed in
+            const raw = localStorage.getItem('base8_auth_user');
+            if (raw) {
+              const parsed = JSON.parse(raw);
+              setUser(parsed.user);
+              setSession(parsed.session);
+              setMerchant(parsed.merchant);
+            }
           }
         } else {
           // Fallback to local storage if Supabase is offline
@@ -128,6 +137,8 @@ export function AuthProvider({ children }) {
           setUser(local.user);
           setSession({ access_token: local.token });
           setMerchant(local.customer);
+          // Saved so every API call carries this sign-in (the server checks it on store routes)
+          localStorage.setItem('base8_auth_user', JSON.stringify({ user: local.user, session: { access_token: local.token }, merchant: local.customer }));
           return { user: local.user };
         }
       } catch {}
@@ -149,6 +160,7 @@ export function AuthProvider({ children }) {
       setUser(data.user);
       setSession({ access_token: data.token });
       setMerchant(data.customer);
+      localStorage.setItem('base8_auth_user', JSON.stringify({ user: data.user, session: { access_token: data.token }, merchant: data.customer }));
       return { user: data.user };
     }
 

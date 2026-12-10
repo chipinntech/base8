@@ -1152,3 +1152,68 @@ export async function deleteMetaCampaign(customer, metaCampaignId) {
     return { synced: false, notice: err.message };
   }
 }
+
+/**
+ * Where a campaign's money really went: by platform (Facebook, Instagram...) and by age group.
+ * Straight from Meta's insights breakdowns, lifetime. Empty lists when Meta has no data yet.
+ */
+export async function getCampaignBreakdowns(customer, metaCampaignId) {
+  const token = getMetaTokenForCustomer(customer);
+  if (!token || !metaCampaignId) return { platforms: [], ages: [] };
+  const fx = await getBufferedGhsPerUsd();
+  const pull = async (breakdown) => {
+    try {
+      const res = await fetch(
+        `${GRAPH_BASE}/${encodeURIComponent(metaCampaignId)}/insights?breakdowns=${breakdown}&date_preset=maximum&fields=spend,impressions,clicks,actions&limit=50&access_token=${encodeURIComponent(token)}`,
+        { signal: AbortSignal.timeout(8000) }
+      );
+      const json = await res.json().catch(() => ({}));
+      if (!res.ok || json.error || !Array.isArray(json.data)) return [];
+      return json.data
+        .map((row) => ({
+          key: String(row[breakdown] || 'unknown'),
+          spend: Number((Number(row.spend || 0) * fx.effectiveGhsPerUsd).toFixed(2)),
+          impressions: Number(row.impressions || 0),
+          clicks: Number(row.clicks || 0),
+          linkClicks: extractActionCount(row.actions, LINK_CLICK_ACTION_TYPES),
+          messages: extractActionCount(row.actions, MESSAGE_ACTION_TYPES),
+        }))
+        .filter((r) => r.impressions > 0 || r.spend > 0)
+        .sort((a, b) => b.spend - a.spend);
+    } catch {
+      return [];
+    }
+  };
+  const [platforms, ages] = await Promise.all([pull('publisher_platform'), pull('age')]);
+  return { platforms, ages };
+}
+
+/** Clicks per day over the last 7 days for these campaigns, for the Home chart. */
+export async function getDailyClicks(customer, campaignIds = []) {
+  const token = getMetaTokenForCustomer(customer);
+  const ids = [...new Set(campaignIds.filter(Boolean))].slice(0, 25);
+  if (!token || ids.length === 0) return [];
+  const byDate = new Map();
+  await Promise.all(
+    ids.map(async (id) => {
+      try {
+        const res = await fetch(
+          `${GRAPH_BASE}/${encodeURIComponent(id)}/insights?time_increment=1&date_preset=last_7d&fields=clicks,actions&access_token=${encodeURIComponent(token)}`,
+          { signal: AbortSignal.timeout(8000) }
+        );
+        const json = await res.json().catch(() => ({}));
+        for (const row of Array.isArray(json?.data) ? json.data : []) {
+          const date = String(row.date_start || '');
+          if (!date) continue;
+          const prev = byDate.get(date) || { date, clicks: 0, linkClicks: 0 };
+          prev.clicks += Number(row.clicks || 0);
+          prev.linkClicks += extractActionCount(row.actions, LINK_CLICK_ACTION_TYPES);
+          byDate.set(date, prev);
+        }
+      } catch {
+        // a missing day just shows as zero
+      }
+    })
+  );
+  return [...byDate.values()].sort((a, b) => a.date.localeCompare(b.date));
+}

@@ -22,6 +22,7 @@ import {
   X,
   Zap,
 } from 'lucide-react';
+import { placementLabel } from '../utils/placements';
 import { apiFetch, formatGhs } from '../api';
 import VerificationModal from './VerificationModal';
 
@@ -34,11 +35,6 @@ export default function BusinessOwnerView({
   onCustomerUpdated,
 }) {
   const [selectedCampaignId, setSelectedCampaignId] = useState('all');
-  const [showNewCampaign, setShowNewCampaign] = useState(false);
-  const [cmpName, setCmpName] = useState('');
-  const [cmpChannel, setCmpChannel] = useState('Facebook, Instagram & WhatsApp Status (Advantage+)');
-  const [cmpBudget, setCmpBudget] = useState('1000');
-  const [savingCmp, setSavingCmp] = useState(false);
 
   const [showTopUp, setShowTopUp] = useState(false);
   const [topUpAmount, setTopUpAmount] = useState('250');
@@ -211,18 +207,11 @@ export default function BusinessOwnerView({
       }
     });
 
-    // Tally real clicks
-    if (totalClicks > 0) {
-      const dailyClicks = metaData?.dailyInsights || [];
-      if (dailyClicks.length > 0) {
-        dailyClicks.forEach((dc) => {
-          const match = days.find((d) => d.dateStr === dc.date);
-          if (match) match.clicks += Number(dc.clicks || 0);
-        });
-      } else {
-        days[days.length - 1].clicks = totalClicks;
-      }
-    }
+    // Clicks per day from Meta. Without daily data the bars stay empty rather than guess.
+    (metaData?.dailyInsights || []).forEach((dc) => {
+      const match = days.find((d) => d.dateStr === dc.date);
+      if (match) match.clicks += Number(dc.clicks || 0);
+    });
 
     return days;
   }, [customer?.funnel?.ordersList, totalClicks, metaData]);
@@ -243,7 +232,7 @@ export default function BusinessOwnerView({
     {
       label: 'Reach & Views',
       value: totalReach.toLocaleString(),
-      sub: activeCampaign ? activeCampaign.channel || 'Meta Ads' : 'Meta Placements (FB · IG · WA)',
+      sub: activeCampaign ? placementLabel(activeCampaign.channel, activeCampaign.adType) : 'Facebook & Instagram',
       topPath: 'M 14,18 Q 105,30 196,18 L 180,64 Q 105,74 30,64 Z',
       foldPath: 'M 30,64 Q 105,74 180,64 L 166,78 Q 105,86 44,78 Z',
       fill: '#1e293b',
@@ -281,28 +270,6 @@ export default function BusinessOwnerView({
       dotX: 148,
     },
   ];
-
-  async function handleCreateCampaign(e) {
-    e.preventDefault();
-    if (!cmpName.trim()) return;
-    setSavingCmp(true);
-    try {
-      const res = await apiFetch(`/api/customers/${customer.id}/campaigns`, {
-        method: 'POST',
-        body: JSON.stringify({
-          name: cmpName,
-          channel: cmpChannel,
-          budget: Number(cmpBudget || 500),
-        }),
-      });
-      onCustomerUpdated(res.customer);
-      setSelectedCampaignId(res.campaign.id);
-      setCmpName('');
-      setShowNewCampaign(false);
-    } finally {
-      setSavingCmp(false);
-    }
-  }
 
   async function handleTopUp(e) {
     e.preventDefault();
@@ -739,7 +706,7 @@ export default function BusinessOwnerView({
                       {c.name}
                     </span>
                     <span className="sm:ml-2 inline-block text-[10px] px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 font-mono">
-                      {c.channel || 'Meta Andromeda'}
+                      {placementLabel(c.channel, c.adType)}
                     </span>
                   </div>
                   <div className="font-mono text-slate-600 shrink-0">
@@ -863,90 +830,6 @@ export default function BusinessOwnerView({
       {/* ========================================================================= */}
       {/* 3. MODALS: NEW CAMPAIGN, AD WALLET TOP UP, LOG ORDER */}
       {/* ========================================================================= */}
-
-      {/* Create New Campaign Modal */}
-      {showNewCampaign && (
-        <div className="fixed inset-0 z-50 flex items-start sm:items-center justify-center overflow-y-auto p-4 bg-slate-900/40 backdrop-blur-xs">
-          <form
-            onSubmit={handleCreateCampaign}
-            className="bg-white rounded-2xl border border-slate-200 shadow-xl w-full max-w-md p-6 space-y-4"
-          >
-            <div className="flex items-center justify-between">
-              <h3 className="text-base font-bold text-slate-900">Create New Campaign</h3>
-              <button
-                type="button"
-                onClick={() => setShowNewCampaign(false)}
-                className="p-1 rounded-md text-slate-400 hover:text-slate-700"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">Campaign Name</label>
-              <input
-                type="text"
-                required
-                placeholder="e.g. Campus Hall Week Promo"
-                value={cmpName}
-                onChange={(e) => setCmpName(e.target.value)}
-                className="w-full text-sm px-3 py-2 rounded-xl border border-slate-200 focus:outline-none focus:border-slate-950"
-              />
-            </div>
-
-            <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">Channel Mix</label>
-              <select
-                value={cmpChannel}
-                onChange={(e) => setCmpChannel(e.target.value)}
-                className="w-full text-sm px-3 py-2 rounded-xl border border-slate-200 bg-white focus:outline-none focus:border-slate-950 font-medium"
-              >
-                <option value="Facebook, Instagram & WhatsApp Status (Advantage+)">
-                  Facebook, Instagram &amp; WhatsApp Status (Advantage+)
-                </option>
-                <option value="WhatsApp Status & Direct Chat">
-                  WhatsApp Status &amp; Direct Chat (In-Status Ads)
-                </option>
-                <option value="Instagram Only (Reels, Feed & Stories)">
-                  Instagram Only (Reels, Feed &amp; Stories)
-                </option>
-                <option value="Facebook Only (Feeds & Marketplace)">
-                  Facebook Only (Feeds &amp; Marketplace)
-                </option>
-              </select>
-            </div>
-
-            <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">Budget (GHS ₵)</label>
-              <input
-                type="number"
-                required
-                min="50"
-                value={cmpBudget}
-                onChange={(e) => setCmpBudget(e.target.value)}
-                className="w-full text-sm px-3 py-2 rounded-xl border border-slate-200 focus:outline-none focus:border-slate-950 font-mono"
-              />
-            </div>
-
-            <div className="pt-2 flex justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setShowNewCampaign(false)}
-                className="text-xs font-semibold px-4 py-2 rounded-full border border-slate-200 text-slate-600 hover:bg-slate-50 cursor-pointer"
-              >
-                Cancel
-              </button>
-              <button
-                type="submit"
-                disabled={savingCmp}
-                className="text-xs font-bold px-5 py-2 rounded-full bg-slate-950 hover:bg-slate-800 text-white cursor-pointer shadow-xs disabled:opacity-50"
-              >
-                {savingCmp ? 'Creating...' : 'Create Campaign'}
-              </button>
-            </div>
-          </form>
-        </div>
-      )}
 
       {/* Paystack Ghana MoMo & Card Top Up Wallet Modal */}
       {showTopUp && (

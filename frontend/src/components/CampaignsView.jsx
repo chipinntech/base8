@@ -43,6 +43,10 @@ import {
 import { apiFetch, formatGhs } from '../api';
 import VerificationModal from './VerificationModal';
 import WhatsAppAdsSetup from './WhatsAppAdsSetup';
+import LogSaleCard from './LogSaleCard';
+import { PLACEMENTS, DEFAULT_PLACEMENT, placementLabel } from '../utils/placements';
+import { estimateFromHistory } from '../utils/estimates';
+import { campaignAdvice, platformName } from '../utils/advice';
 import { compressImage, formatBytes } from '../utils/imageCompressor';
 
 // Each preset maps to verified Meta map pins in backend/metaClient.js (GHANA_LOCATION_TARGETS)
@@ -240,7 +244,7 @@ export default function CampaignsView({ customer, metaData, onCustomerUpdated, o
   const [name, setName] = useState('');
   const [goal, setGoal] = useState('WhatsApp Orders');
   const [objective, setObjective] = useState(''); // a GOALS id, picked in step 1
-  const [channel, setChannel] = useState('Facebook, Instagram & WhatsApp Status (Advantage+)');
+  const [channel, setChannel] = useState(DEFAULT_PLACEMENT);
   const [mediaType, setMediaType] = useState('image');
   const [mediaUrl, setMediaUrl] = useState('');
   const [location, setLocation] = useState('Legon & East Legon');
@@ -264,6 +268,7 @@ export default function CampaignsView({ customer, metaData, onCustomerUpdated, o
   );
   const [callToAction, setCallToAction] = useState('SEND_WHATSAPP_MESSAGE');
   const [saving, setSaving] = useState(false);
+  const [launchError, setLaunchError] = useState('');
   const [showVerifyModal, setShowVerifyModal] = useState(false);
   const [compressing, setCompressing] = useState(false);
   const [compressionNotice, setCompressionNotice] = useState('');
@@ -274,8 +279,6 @@ export default function CampaignsView({ customer, metaData, onCustomerUpdated, o
   const [confirmDeleteCampaign, setConfirmDeleteCampaign] = useState(null);
   const [editingCampaign, setEditingCampaign] = useState(null);
   const [editName, setEditName] = useState('');
-  const [editBudget, setEditBudget] = useState('');
-  const [editDuration, setEditDuration] = useState('');
   const [savingEdit, setSavingEdit] = useState(false);
   // Growth engine options
   const [sellingPrice, setSellingPrice] = useState(String(customer?.funnel?.priceGhs || ''));
@@ -286,6 +289,19 @@ export default function CampaignsView({ customer, metaData, onCustomerUpdated, o
   const [advantageAudience, setAdvantageAudience] = useState(false);
   const [minDailyGhs, setMinDailyGhs] = useState(17);
   const [ghsPerUsd, setGhsPerUsd] = useState(0);
+  // Real placement and age split for the open campaign, from Meta
+  const [breakdown, setBreakdown] = useState({ platforms: [], ages: [], loading: false });
+  useEffect(() => {
+    if (!selectedId || !customer?.id) return undefined;
+    let alive = true;
+    setBreakdown({ platforms: [], ages: [], loading: true });
+    apiFetch(`/api/customers/${customer.id}/campaigns/${encodeURIComponent(selectedId)}/breakdown`)
+      .then((r) => alive && setBreakdown({ platforms: r?.platforms || [], ages: r?.ages || [], loading: false }))
+      .catch(() => alive && setBreakdown({ platforms: [], ages: [], loading: false }));
+    return () => {
+      alive = false;
+    };
+  }, [selectedId, customer?.id]);
   // Home's "New Campaign" button opens this builder
   useEffect(() => {
     if (sessionStorage.getItem('base8_open_campaign_builder')) {
@@ -409,7 +425,7 @@ export default function CampaignsView({ customer, metaData, onCustomerUpdated, o
     setName('');
     setGoal('WhatsApp Orders');
     setObjective('');
-    setChannel('Facebook, Instagram & WhatsApp Status (Advantage+)');
+    setChannel(DEFAULT_PLACEMENT);
     setMediaType('image');
     setMediaUrl('');
     setDestinationType('funnel');
@@ -435,6 +451,7 @@ export default function CampaignsView({ customer, metaData, onCustomerUpdated, o
     setRetargetVisitors(false);
     setAdvantageAudience(false);
     setStep(1);
+    setLaunchError('');
     setShowCreate(false);
   }
 
@@ -532,6 +549,7 @@ export default function CampaignsView({ customer, metaData, onCustomerUpdated, o
     e.preventDefault();
     if (!name.trim()) return;
     setSaving(true);
+    setLaunchError('');
     try {
       const dest = getFinalDestination();
       const res = await apiFetch(`/api/customers/${customer.id}/campaigns`, {
@@ -572,6 +590,10 @@ export default function CampaignsView({ customer, metaData, onCustomerUpdated, o
       onCustomerUpdated(res.customer);
       resetForm();
       setSelectedId(res.campaign.id);
+    } catch (err) {
+      // The server refunds the wallet when Meta does not start the ad; show the new balance
+      if (err.data?.customer) onCustomerUpdated(err.data.customer);
+      setLaunchError(err.message || 'Could not launch the ad. Please try again.');
     } finally {
       setSaving(false);
     }
@@ -613,8 +635,6 @@ export default function CampaignsView({ customer, metaData, onCustomerUpdated, o
   function openEditCampaign(campaign) {
     setEditingCampaign(campaign);
     setEditName(campaign.name || '');
-    setEditBudget(String(campaign.budget || 500));
-    setEditDuration(String(campaign.durationDays || 7));
   }
 
   async function handleSaveEditCampaign(e) {
@@ -624,11 +644,7 @@ export default function CampaignsView({ customer, metaData, onCustomerUpdated, o
     try {
       const res = await apiFetch(`/api/customers/${customer.id}/campaigns/${editingCampaign.id}`, {
         method: 'PATCH',
-        body: JSON.stringify({
-          name: editName.trim(),
-          budget: Number(editBudget || 500),
-          durationDays: Number(editDuration || 7),
-        }),
+        body: JSON.stringify({ name: editName.trim() }),
       });
       if (res.customer) {
         onCustomerUpdated(res.customer);
@@ -638,6 +654,98 @@ export default function CampaignsView({ customer, metaData, onCustomerUpdated, o
       setSavingEdit(false);
     }
   }
+
+  // Edit and delete dialogs: used from both the campaign list and a campaign's own page
+  const manageModals = (
+    <>
+      {/* Edit Campaign Modal */}
+      {editingCampaign && (
+        <div className="fixed inset-0 z-50 flex items-start sm:items-center justify-center overflow-y-auto p-4 bg-slate-900/50 backdrop-blur-xs">
+          <form
+            onSubmit={handleSaveEditCampaign}
+            className="bg-white rounded-2xl border border-slate-200 shadow-xl w-full max-w-md p-6 space-y-4"
+          >
+            <div className="flex items-center justify-between">
+              <h3 className="text-base font-bold text-slate-900">Edit Campaign</h3>
+              <button
+                type="button"
+                onClick={() => setEditingCampaign(null)}
+                className="p-1 rounded-md text-slate-400 hover:text-slate-700 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">Campaign Name</label>
+              <input
+                type="text"
+                required
+                value={editName}
+                onChange={(e) => setEditName(e.target.value)}
+                className="w-full text-sm px-3.5 py-2 rounded-xl border border-slate-200 focus:outline-none focus:border-slate-950"
+              />
+            </div>
+            <p className="text-[11px] text-slate-500 leading-relaxed">
+              Budget: <strong className="font-mono text-slate-800">{formatGhs(editingCampaign.budget || 0)}</strong>. It was paid from your wallet and
+              set on Meta at launch, so it cannot be changed. To spend more, start a new ad. Deleting an ad returns what Meta did not spend.
+            </p>
+            <div className="pt-2 flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setEditingCampaign(null)}
+                className="px-4 py-2 rounded-xl border border-slate-200 text-xs font-semibold text-slate-600 hover:bg-slate-50 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={savingEdit}
+                className="px-5 py-2 rounded-xl bg-slate-950 hover:bg-slate-800 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+              >
+                {savingEdit ? 'Saving...' : 'Save Changes'}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Delete Campaign Confirmation Modal */}
+      {confirmDeleteCampaign && (
+        <div className="fixed inset-0 z-50 flex items-start sm:items-center justify-center overflow-y-auto p-4 bg-slate-900/50 backdrop-blur-xs">
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-xl w-full max-w-sm p-6 space-y-4">
+            <div className="flex items-start gap-3">
+              <div className="w-10 h-10 rounded-xl bg-red-50 text-red-600 flex items-center justify-center shrink-0">
+                <Trash2 className="w-5 h-5" />
+              </div>
+              <div>
+                <h3 className="text-sm font-bold text-slate-900">Delete Campaign?</h3>
+                <p className="text-xs text-slate-500 mt-1 leading-relaxed">
+                  Are you sure you want to delete <strong>{confirmDeleteCampaign.name}</strong>? This will also remove it from Meta Ads Manager if synced.
+                </p>
+              </div>
+            </div>
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setConfirmDeleteCampaign(null)}
+                className="px-4 py-2 rounded-xl border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={managingId === confirmDeleteCampaign.id}
+                onClick={() => handleDeleteCampaign(confirmDeleteCampaign)}
+                className="px-4 py-2 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
+              >
+                {managingId === confirmDeleteCampaign.id ? 'Deleting...' : 'Delete Campaign'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </>
+  );
 
   // DETAIL PAGE VIEW
   if (selectedCampaign) {
@@ -668,65 +776,27 @@ export default function CampaignsView({ customer, metaData, onCustomerUpdated, o
         : impressions > 0
           ? Number(((spend / impressions) * 1000).toFixed(2))
           : 0;
-    const orders = Number(selectedCampaign.orders ?? selectedCampaign.leads ?? 0);
-    const sales = Number(
-      selectedCampaign.salesGhs ?? orders * Number(customer.funnel?.priceGhs || 280)
+    // Only orders and sales Base 8 actually traced to this ad
+    const orders = Number(selectedCampaign.orders || 0);
+    const sales = Number(selectedCampaign.salesGhs || 0);
+    const messages = Number(selectedCampaign.messages || 0);
+    const isChatCampaign = selectedCampaign.adType === 'whatsapp_chat';
+    const resultKey = isChatCampaign ? 'messages' : 'linkClicks';
+    const resultWord = isChatCampaign ? 'chats' : 'link clicks';
+    const tips = campaignAdvice(
+      selectedCampaign,
+      { spend, impressions, clicks, linkClicks, ctr, orders, messages },
+      breakdown
     );
+    const runDaysShown = Number(selectedCampaign.runDays || selectedCampaign.durationDays || 0);
     const roas = spend > 0 ? (sales / spend).toFixed(1) : '0.0';
     const costPerOrder = orders > 0 ? (spend / orders).toFixed(2) : '0.00';
     const budgetUsedPct = Math.min(100, Math.round((spend / budgetAllocated) * 100));
 
-    // Meta Placements breakdown (Instagram vs Facebook vs WhatsApp)
-    let igPortion = 55;
-    let fbPortion = 35;
-    let waPortion = 10;
-    if (selectedCampaign.channel?.includes('Instagram Only')) {
-      igPortion = 100;
-      fbPortion = 0;
-      waPortion = 0;
-    } else if (selectedCampaign.channel?.includes('Facebook Only')) {
-      igPortion = 0;
-      fbPortion = 100;
-      waPortion = 0;
-    } else if (selectedCampaign.channel?.includes('Click-to-WhatsApp')) {
-      igPortion = 45;
-      fbPortion = 45;
-      waPortion = 10;
-    }
-
-    // Audience Age Breakdown for Donut Chart (derived from campaign targeting)
-    const audienceSlices = [
-      { label: '18–21 (Undergrad)', pct: 46, color: '#10b981' },
-      { label: '22–25 (Final yr / Postgrad)', pct: 36, color: '#0284c7' },
-      { label: '26+ (Alumni / Staff)', pct: 18, color: '#64748b' },
-    ];
-
-    // SVG donut path calculations
-    let cumulativeAngle = 0;
-    const donutPaths = audienceSlices.map((slice) => {
-      const sliceAngle = (slice.pct / 100) * 360;
-      const startAngle = cumulativeAngle;
-      const endAngle = cumulativeAngle + sliceAngle;
-      cumulativeAngle += sliceAngle;
-
-      const r = 40;
-      const cx = 50;
-      const cy = 50;
-      const startRad = ((startAngle - 90) * Math.PI) / 180;
-      const endRad = ((endAngle - 90) * Math.PI) / 180;
-
-      const x1 = cx + r * Math.cos(startRad);
-      const y1 = cy + r * Math.sin(startRad);
-      const x2 = cx + r * Math.cos(endRad);
-      const y2 = cy + r * Math.sin(endRad);
-
-      const largeArc = sliceAngle > 180 ? 1 : 0;
-      const pathData = `M ${cx} ${cy} L ${x1} ${y1} A ${r} ${r} 0 ${largeArc} 1 ${x2} ${y2} Z`;
-      return { ...slice, pathData };
-    });
-
     return (
       <div className="space-y-6">
+        {manageModals}
+
         {/* Top Header & Actions */}
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
           <div className="flex items-center gap-3">
@@ -755,7 +825,7 @@ export default function CampaignsView({ customer, metaData, onCustomerUpdated, o
                   {selectedCampaign.status}
                 </span>
               </div>
-              <p className="text-xs text-slate-500 mt-0.5">{selectedCampaign.channel || 'Meta Andromeda'}</p>
+              <p className="text-xs text-slate-500 mt-0.5">{placementLabel(selectedCampaign.channel, selectedCampaign.adType)}</p>
             </div>
           </div>
 
@@ -819,7 +889,7 @@ export default function CampaignsView({ customer, metaData, onCustomerUpdated, o
               {formatGhs(sales)}
             </p>
             <p className="text-[11px] text-slate-500 mt-1">
-              From {orders} confirmed customer orders
+              {orders > 0 ? `From ${orders} order${orders === 1 ? '' : 's'} traced to this ad` : 'No orders traced to this ad yet'}
             </p>
           </div>
 
@@ -837,7 +907,7 @@ export default function CampaignsView({ customer, metaData, onCustomerUpdated, o
                 {orders}
               </p>
               <span className="text-xs text-emerald-600 font-semibold font-mono">
-                orders ({selectedCampaign.leads || orders} WhatsApp chats)
+                {orders === 1 ? 'order' : 'orders'} from this ad
               </span>
             </div>
             <p className="text-[11px] text-slate-500 mt-1">
@@ -899,6 +969,10 @@ export default function CampaignsView({ customer, metaData, onCustomerUpdated, o
           </div>
         </div>
 
+        {isCustom && (
+          <LogSaleCard customer={customer} campaign={selectedCampaign} onCustomerUpdated={onCustomerUpdated} />
+        )}
+
         {/* Main Grid: Left (Creative & Target) | Right (Meta Analytics & Pie Chart) */}
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
           
@@ -958,7 +1032,7 @@ export default function CampaignsView({ customer, metaData, onCustomerUpdated, o
                 <div className="flex justify-between gap-3">
                   <span className="text-slate-500">Target Demographics</span>
                   <span className="font-semibold text-slate-900 text-right">
-                    {selectedCampaign.audience?.ageRange || '18–26'} · {selectedCampaign.audience?.gender || 'All Genders'}
+                    {selectedCampaign.audience?.ageRange || '–'} · {selectedCampaign.audience?.gender || 'All'}
                   </span>
                 </div>
                 {selectedCampaign.targetingSummary && (
@@ -977,48 +1051,48 @@ export default function CampaignsView({ customer, metaData, onCustomerUpdated, o
                 <div className="flex justify-between gap-3">
                   <span className="text-slate-500">Ad Angle Keywords</span>
                   <span className="font-medium text-slate-800 text-right max-w-[65%] truncate">
-                    {selectedCampaign.audience?.interests || 'Campus students, sneakers'}
+                    {selectedCampaign.audience?.interests || '–'}
                   </span>
                 </div>
                 <div className="flex justify-between gap-3 pt-2 border-t border-slate-100">
                   <span className="text-slate-500">Pacing Duration</span>
                   <span className="font-mono text-slate-900 font-semibold">
-                    {selectedCampaign.durationDays || 14} days ({formatGhs(spend / Math.max(1, selectedCampaign.durationDays || 14))}/day)
+                    {runDaysShown > 0 ? `${runDaysShown} day${runDaysShown === 1 ? '' : 's'} · ${formatGhs(budgetAllocated / runDaysShown)}/day` : '–'}
                   </span>
                 </div>
               </div>
             </div>
 
-            {/* Meta Placements Split (Instagram vs Facebook vs WhatsApp) */}
+            {/* Where the money went, by platform: from Meta */}
             <div className="bg-white rounded-2xl border border-slate-200/90 p-5 shadow-xs">
-              <div className="flex items-center justify-between text-xs mb-2">
-                <span className="font-bold text-slate-800">Meta Placements Allocation</span>
-                <span className="text-[11px] text-slate-500 font-mono">
-                  {igPortion}% IG · {fbPortion}% FB {waPortion > 0 ? `· ${waPortion}% WA` : ''}
-                </span>
+              <div className="flex items-center justify-between text-xs mb-3">
+                <span className="font-bold text-slate-800">Where the money went</span>
+                <span className="text-[11px] text-slate-500">From Meta</span>
               </div>
-              <div className="h-2.5 w-full bg-slate-100 rounded-full overflow-hidden flex">
-                {igPortion > 0 && (
-                  <div className="bg-rose-500 h-full" style={{ width: `${igPortion}%` }} title="Instagram (Reels & Feed)" />
-                )}
-                {fbPortion > 0 && (
-                  <div className="bg-blue-600 h-full" style={{ width: `${fbPortion}%` }} title="Facebook (Feed & Marketplace)" />
-                )}
-                {waPortion > 0 && (
-                  <div className="bg-emerald-500 h-full" style={{ width: `${waPortion}%` }} title="WhatsApp (Direct Chat)" />
-                )}
-              </div>
-              <div className="flex items-center justify-between text-[11px] text-slate-500 mt-2">
-                <span className="flex items-center gap-1">
-                  <span className="w-2 h-2 rounded-full bg-rose-500" /> Instagram
-                </span>
-                <span className="flex items-center gap-1">
-                  <span className="w-2 h-2 rounded-full bg-blue-600" /> Facebook
-                </span>
-                <span className="flex items-center gap-1">
-                  <span className="w-2 h-2 rounded-full bg-emerald-500" /> WhatsApp
-                </span>
-              </div>
+              {breakdown.loading ? (
+                <p className="text-xs text-slate-400">Loading…</p>
+              ) : breakdown.platforms.length === 0 ? (
+                <p className="text-xs text-slate-500">Meta shows the split once the ad has been running for a while.</p>
+              ) : (
+                <div className="space-y-2.5">
+                  {(() => {
+                    const total = breakdown.platforms.reduce((s2, p2) => s2 + p2.spend, 0) || 1;
+                    return breakdown.platforms.map((pl) => (
+                      <div key={pl.key}>
+                        <div className="flex items-center justify-between text-xs">
+                          <span className="font-semibold text-slate-800">{platformName(pl.key)}</span>
+                          <span className="font-mono text-slate-600">
+                            {formatGhs(pl.spend)} · {Number(pl[resultKey] || 0).toLocaleString()} {resultWord}
+                          </span>
+                        </div>
+                        <div className="h-1.5 mt-1 w-full bg-slate-100 rounded-full overflow-hidden">
+                          <div className="h-full bg-slate-800 rounded-full" style={{ width: `${Math.round((pl.spend / total) * 100)}%` }} />
+                        </div>
+                      </div>
+                    ));
+                  })()}
+                </div>
+              )}
             </div>
 
           </div>
@@ -1031,14 +1105,14 @@ export default function CampaignsView({ customer, metaData, onCustomerUpdated, o
               <div className="flex items-center justify-between mb-4">
                 <div>
                   <h3 className="text-sm font-bold text-slate-900">
-                    Meta Andromeda Performance Stats
+                    Results from Meta
                   </h3>
                   <p className="text-xs text-slate-500 mt-0.5">
                     Live delivery signals synced directly from Meta Marketing API
                   </p>
                 </div>
                 <span className="text-[10px] font-semibold px-2.5 py-1 rounded-full bg-slate-100 text-slate-600 font-mono">
-                  Real-time
+                  {selectedCampaign.statsUpdatedAt ? `Updated ${new Date(selectedCampaign.statsUpdatedAt).toLocaleDateString()}` : 'From Meta'}
                 </span>
               </div>
 
@@ -1056,7 +1130,7 @@ export default function CampaignsView({ customer, metaData, onCustomerUpdated, o
                   <div className="text-lg font-bold text-slate-900 font-mono mt-1">
                     {reach.toLocaleString()}
                   </div>
-                  <div className="text-[10px] text-slate-400 mt-0.5">Unique campus buyers</div>
+                  <div className="text-[10px] text-slate-400 mt-0.5">Different people who saw it</div>
                 </div>
 
                 <div className="p-4 rounded-xl bg-slate-50 border border-slate-200/80">
@@ -1082,7 +1156,7 @@ export default function CampaignsView({ customer, metaData, onCustomerUpdated, o
                   <div className="text-lg font-bold text-emerald-600 font-mono mt-1">
                     {ctr}%
                   </div>
-                  <div className="text-[10px] text-slate-400 mt-0.5">Meta benchmark: ~1.8%</div>
+                  <div className="text-[10px] text-slate-400 mt-0.5">Of people who saw it, tapped</div>
                 </div>
 
                 <div className="p-4 rounded-xl bg-slate-50 border border-slate-200/80">
@@ -1103,83 +1177,53 @@ export default function CampaignsView({ customer, metaData, onCustomerUpdated, o
               </div>
             </div>
 
-            {/* Audience Demographics: Clean Pie / Donut Chart */}
+            {/* Who saw it, by age: from Meta */}
             <div className="bg-white rounded-2xl border border-slate-200/90 p-5 sm:p-6 shadow-xs">
               <div className="flex items-center justify-between mb-4">
                 <div>
-                  <h3 className="text-sm font-bold text-slate-900">
-                    Audience Age &amp; Engagement Breakdown
-                  </h3>
-                  <p className="text-xs text-slate-500 mt-0.5">
-                    Percentage of campus orders &amp; clicks by age demographic
-                  </p>
-                </div>
-                <span className="text-[10px] font-semibold text-emerald-700 bg-emerald-50 px-2.5 py-1 rounded-full border border-emerald-200/70">
-                  Campus Peak: 18–24
-                </span>
-              </div>
-
-              <div className="flex flex-col sm:flex-row items-center justify-between gap-6 pt-2">
-                {/* SVG Donut Chart */}
-                <div className="relative w-40 h-40 shrink-0">
-                  <svg viewBox="0 0 100 100" className="w-full h-full -rotate-90">
-                    {donutPaths.map((slice) => (
-                      <path
-                        key={slice.label}
-                        d={slice.pathData}
-                        fill={slice.color}
-                        className="hover:opacity-90 transition-opacity cursor-pointer"
-                      />
-                    ))}
-                    {/* Inner circle cutout to make it a donut */}
-                    <circle cx="50" cy="50" r="26" fill="#ffffff" />
-                  </svg>
-                  <div className="absolute inset-0 flex flex-col items-center justify-center pointer-events-none">
-                    <span className="text-xs font-bold text-slate-900 font-mono">100%</span>
-                    <span className="text-[9px] text-slate-400 font-medium">Audience</span>
-                  </div>
-                </div>
-
-                {/* Legend and percentage list */}
-                <div className="flex-1 w-full space-y-3">
-                  {audienceSlices.map((slice) => (
-                    <div key={slice.label} className="p-2.5 rounded-xl bg-slate-50 border border-slate-200/70 flex items-center justify-between">
-                      <div className="flex items-center gap-2">
-                        <span
-                          className="w-3 h-3 rounded-full shrink-0"
-                          style={{ backgroundColor: slice.color }}
-                        />
-                        <span className="text-xs font-semibold text-slate-800">
-                          {slice.label}
-                        </span>
-                      </div>
-                      <div className="flex items-center gap-2 font-mono">
-                        <span className="text-xs font-bold text-slate-900">{slice.pct}%</span>
-                        <span className="text-[10px] text-slate-400">
-                          ({Math.round((clicks * slice.pct) / 100)} clicks)
-                        </span>
-                      </div>
-                    </div>
-                  ))}
+                  <h3 className="text-sm font-bold text-slate-900">Who responded, by age</h3>
+                  <p className="text-xs text-slate-500 mt-0.5">Share of people reached, and the {resultWord} from each age group</p>
                 </div>
               </div>
+              {breakdown.loading ? (
+                <p className="text-xs text-slate-400">Loading…</p>
+              ) : breakdown.ages.length === 0 ? (
+                <p className="text-xs text-slate-500">Meta shows ages once the ad has been running for a while.</p>
+              ) : (
+                <div className="space-y-2.5">
+                  {(() => {
+                    const total = breakdown.ages.reduce((s2, a2) => s2 + a2.impressions, 0) || 1;
+                    return [...breakdown.ages].sort((x, y) => x.key.localeCompare(y.key)).map((ag) => {
+                      const pct = Math.round((ag.impressions / total) * 100);
+                      return (
+                        <div key={ag.key} className="grid grid-cols-[56px_1fr_auto] items-center gap-3 text-xs">
+                          <span className="font-semibold text-slate-800">{ag.key}</span>
+                          <div className="h-2 bg-slate-100 rounded-full overflow-hidden">
+                            <div className="h-full bg-slate-800 rounded-full" style={{ width: `${pct}%` }} />
+                          </div>
+                          <span className="font-mono text-slate-600 text-right">
+                            {pct}% · {Number(ag[resultKey] || 0).toLocaleString()}
+                          </span>
+                        </div>
+                      );
+                    });
+                  })()}
+                </div>
+              )}
             </div>
 
-            {/* Campaign Optimization Recommendation Box */}
-            <div className="p-4 rounded-2xl bg-gradient-to-r from-emerald-50/80 to-teal-50/50 border border-emerald-200/80 flex items-start gap-3">
-              <div className="w-8 h-8 rounded-xl bg-emerald-500 text-white flex items-center justify-center shrink-0 mt-0.5 shadow-xs">
-                <Sparkles className="w-4 h-4" />
-              </div>
-              <div>
-                <h4 className="text-xs font-bold text-emerald-950">
-                  Base 8 Optimization Advice
-                </h4>
-                <p className="text-xs text-emerald-900/80 mt-0.5 leading-relaxed">
-                  Your CTR of <strong>{ctr}%</strong> and ROAS of <strong>{roas}x</strong> indicate strong campus purchase intent. Top-up <strong>₵250</strong> to keep delivery pacing active during peak evening hostel order hours (6 PM – 10 PM).
-                </p>
-              </div>
+            {/* Advice from this campaign's real numbers */}
+            <div className="p-4 rounded-2xl bg-white border border-slate-200 space-y-2.5">
+              <h4 className="text-xs font-bold uppercase tracking-wider text-slate-700">What to do next</h4>
+              {tips.map((t) => (
+                <div key={t.text} className="flex items-start gap-2.5 text-xs text-slate-700 leading-relaxed">
+                  <span
+                    className={`mt-1.5 h-2 w-2 rounded-full shrink-0 ${t.tone === 'good' ? 'bg-emerald-500' : t.tone === 'warn' ? 'bg-amber-500' : 'bg-slate-400'}`}
+                  />
+                  <span>{t.text}</span>
+                </div>
+              ))}
             </div>
-
           </div>
 
         </div>
@@ -1294,7 +1338,7 @@ export default function CampaignsView({ customer, metaData, onCustomerUpdated, o
                   <div>
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-[11px] font-semibold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded-md truncate">
-                        {c.channel || 'Meta Andromeda'}
+                        {placementLabel(c.channel, c.adType)}
                       </span>
                       <span className="text-[10px] font-mono text-slate-400">
                         {c.durationDays ? `${c.durationDays}d` : 'Active'}
@@ -1545,27 +1589,17 @@ export default function CampaignsView({ customer, metaData, onCustomerUpdated, o
                       <label className="block text-xs font-semibold text-slate-800 mb-1.5">
                         Where the ad shows
                       </label>
-                      {isChatAd && (
-                        <p className="text-[11px] text-slate-500 mb-1.5">Chat ads show on Facebook and Instagram. WhatsApp Status is left out for them.</p>
-                      )}
+
                       <select
                         value={channel}
                         onChange={(e) => setChannel(e.target.value)}
                         className="w-full text-sm px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white focus:outline-none focus:border-slate-950 font-medium"
                       >
-                        <option value="Facebook, Instagram & WhatsApp Status (Advantage+)">
-                          Facebook, Instagram &amp; WhatsApp Status (Advantage+)
-                        </option>
-                        <option value="WhatsApp Status & Direct Chat">
-                          WhatsApp Status &amp; Direct Chat (In-Status Ads)
-                        </option>
-                        <option value="Instagram Only (Reels, Feed & Stories)">
-                          Instagram Only (Reels, Feed &amp; Stories)
-                        </option>
-                        <option value="Facebook Only (Feeds & Marketplace)">
-                          Facebook Only (Feeds &amp; Marketplace)
-                        </option>
+                        {PLACEMENTS.map((p) => (
+                          <option key={p.value} value={p.value}>{p.label}</option>
+                        ))}
                       </select>
+                      <p className="mt-1 text-[11px] text-slate-500">{PLACEMENTS.find((p) => p.value === channel)?.hint}</p>
                     </div>
                   </div>
 
@@ -2157,27 +2191,37 @@ export default function CampaignsView({ customer, metaData, onCustomerUpdated, o
                     )}
                   </div>
 
-                  {/* Calculated metrics estimate */}
-                  <div className="p-4 rounded-2xl bg-emerald-50/70 border border-emerald-200/80 space-y-2">
-                    <div className="flex items-center justify-between text-xs">
-                      <span className="text-emerald-800 font-medium">Daily Ad Spend:</span>
-                      <span className="font-mono font-bold text-emerald-900">
-                        {formatGhs(dailyEstimate)} / day
-                      </span>
-                    </div>
-                    <div className="flex items-center justify-between text-xs">
-                      <span className="text-emerald-800 font-medium">Est. Campus Reach:</span>
-                      <span className="font-mono font-bold text-emerald-900">
-                        {Math.round(Number(budget || 0) * 28).toLocaleString()} – {Math.round(Number(budget || 0) * 45).toLocaleString()} views
-                      </span>
-                    </div>
-                    <div className="flex items-center justify-between text-xs">
-                      <span className="text-emerald-800 font-medium">Est. Link Clicks:</span>
-                      <span className="font-mono font-bold text-emerald-900">
-                        {Math.round(Number(budget || 0) * 1.2).toLocaleString()} – {Math.round(Number(budget || 0) * 2.2).toLocaleString()} clicks
-                      </span>
-                    </div>
-                  </div>
+                  {/* What this budget is likely to buy, from this store's own past ads */}
+                  {(() => {
+                    const est = estimateFromHistory(customer.campaigns, objective, budget);
+                    return (
+                      <div className="p-4 rounded-2xl bg-white border border-slate-200 space-y-2">
+                        <div className="flex items-center justify-between text-xs">
+                          <span className="text-slate-600">Spend per day</span>
+                          <span className="font-mono font-bold text-slate-900">{formatGhs(dailyEstimate)}</span>
+                        </div>
+                        {est.enough ? (
+                          <>
+                            <div className="flex items-center justify-between text-xs">
+                              <span className="text-slate-600">Likely {est.units}</span>
+                              <span className="font-mono font-bold text-slate-900">
+                                {est.low.toLocaleString()} – {est.high.toLocaleString()}
+                              </span>
+                            </div>
+                            <p className="text-[11px] text-slate-500">
+                              Your past {est.adsUsed === 1 ? 'ad' : `${est.adsUsed} ads`} with this goal paid about{' '}
+                              <strong className="font-mono text-slate-700">{formatGhs(est.costPer)}</strong> per {est.unit}. A new ad can do better or worse.
+                            </p>
+                          </>
+                        ) : (
+                          <p className="text-[11px] text-slate-500 leading-relaxed">
+                            No estimate yet: Base 8 only shows what you can expect once your own ads have results for this goal, because costs in
+                            Ghana vary a lot by product, picture and area. After this ad you will see exactly what each {est.unit} cost you.
+                          </p>
+                        )}
+                      </div>
+                    );
+                  })()}
 
                   {/* Profit guard: break-even cost per order drives the auto-pause rule */}
                   <div className="p-4 rounded-2xl bg-white border border-slate-200 space-y-3">
@@ -2272,7 +2316,13 @@ export default function CampaignsView({ customer, metaData, onCustomerUpdated, o
                 </div>
               )}
 
-              {/* STEP 4: REVIEW & LAUNCH */}
+              {step === 5 && launchError && (
+                <div role="alert" className="p-3.5 rounded-2xl border border-red-200 bg-red-50 text-xs text-red-800 leading-relaxed">
+                  {launchError}
+                </div>
+              )}
+
+              {/* STEP 5: REVIEW & LAUNCH */}
               {step === 5 && (
                 <div className="space-y-4 animate-in fade-in duration-200">
                   <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 space-y-3">
@@ -2282,7 +2332,7 @@ export default function CampaignsView({ customer, metaData, onCustomerUpdated, o
                         <div className="text-base font-bold text-slate-900">{name}</div>
                       </div>
                       <span className="text-[11px] font-semibold px-2.5 py-1 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200">
-                        {channel}
+                        {placementLabel(channel, isChatAd ? 'whatsapp_chat' : 'link')}
                       </span>
                     </div>
 
@@ -2870,113 +2920,7 @@ export default function CampaignsView({ customer, metaData, onCustomerUpdated, o
         </div>
       )}
 
-      {/* Edit Campaign Modal */}
-      {editingCampaign && (
-        <div className="fixed inset-0 z-50 flex items-start sm:items-center justify-center overflow-y-auto p-4 bg-slate-900/50 backdrop-blur-xs">
-          <form
-            onSubmit={handleSaveEditCampaign}
-            className="bg-white rounded-2xl border border-slate-200 shadow-xl w-full max-w-md p-6 space-y-4"
-          >
-            <div className="flex items-center justify-between">
-              <h3 className="text-base font-bold text-slate-900">Edit Campaign</h3>
-              <button
-                type="button"
-                onClick={() => setEditingCampaign(null)}
-                className="p-1 rounded-md text-slate-400 hover:text-slate-700 cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-            <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">Campaign Name</label>
-              <input
-                type="text"
-                required
-                value={editName}
-                onChange={(e) => setEditName(e.target.value)}
-                className="w-full text-sm px-3.5 py-2 rounded-xl border border-slate-200 focus:outline-none focus:border-slate-950"
-              />
-            </div>
-            <div className="grid grid-cols-2 gap-3">
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">Budget (GHS ₵)</label>
-                <input
-                  type="number"
-                  min="10"
-                  required
-                  value={editBudget}
-                  onChange={(e) => setEditBudget(e.target.value)}
-                  className="w-full text-sm px-3.5 py-2 rounded-xl border border-slate-200 font-mono focus:outline-none focus:border-slate-950"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 mb-1">Duration (Days)</label>
-                <input
-                  type="number"
-                  min="1"
-                  max="90"
-                  required
-                  value={editDuration}
-                  onChange={(e) => setEditDuration(e.target.value)}
-                  className="w-full text-sm px-3.5 py-2 rounded-xl border border-slate-200 font-mono focus:outline-none focus:border-slate-950"
-                />
-              </div>
-            </div>
-            <div className="pt-2 flex justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setEditingCampaign(null)}
-                className="px-4 py-2 rounded-xl border border-slate-200 text-xs font-semibold text-slate-600 hover:bg-slate-50 cursor-pointer"
-              >
-                Cancel
-              </button>
-              <button
-                type="submit"
-                disabled={savingEdit}
-                className="px-5 py-2 rounded-xl bg-slate-950 hover:bg-slate-800 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
-              >
-                {savingEdit ? 'Saving...' : 'Save Changes'}
-              </button>
-            </div>
-          </form>
-        </div>
-      )}
-
-      {/* Delete Campaign Confirmation Modal */}
-      {confirmDeleteCampaign && (
-        <div className="fixed inset-0 z-50 flex items-start sm:items-center justify-center overflow-y-auto p-4 bg-slate-900/50 backdrop-blur-xs">
-          <div className="bg-white rounded-2xl border border-slate-200 shadow-xl w-full max-w-sm p-6 space-y-4">
-            <div className="flex items-start gap-3">
-              <div className="w-10 h-10 rounded-xl bg-red-50 text-red-600 flex items-center justify-center shrink-0">
-                <Trash2 className="w-5 h-5" />
-              </div>
-              <div>
-                <h3 className="text-sm font-bold text-slate-900">Delete Campaign?</h3>
-                <p className="text-xs text-slate-500 mt-1 leading-relaxed">
-                  Are you sure you want to delete <strong>{confirmDeleteCampaign.name}</strong>? This will also remove it from Meta Ads Manager if synced.
-                </p>
-              </div>
-            </div>
-            <div className="flex justify-end gap-2 pt-1">
-              <button
-                type="button"
-                onClick={() => setConfirmDeleteCampaign(null)}
-                className="px-4 py-2 rounded-xl border border-slate-200 text-xs font-semibold text-slate-700 hover:bg-slate-50 cursor-pointer"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                disabled={managingId === confirmDeleteCampaign.id}
-                onClick={() => handleDeleteCampaign(confirmDeleteCampaign)}
-                className="px-4 py-2 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-bold cursor-pointer disabled:opacity-50"
-              >
-                {managingId === confirmDeleteCampaign.id ? 'Deleting...' : 'Delete Campaign'}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      {manageModals}
 
       {/* Hubtel / SasuSync Phone & KYC Verification Modal */}
       <VerificationModal

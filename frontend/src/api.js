@@ -22,16 +22,20 @@ export async function apiFetch(path, options = {}) {
   const url = path.startsWith('http') ? path : `${API_BASE}${path}`;
 
   const res = await fetch(url, {
+    ...options,
+    // After options, so a request's own headers never drop the sign-in token
     headers: {
       'Content-Type': 'application/json',
-      ...authHeaders,
       ...(options.headers || {}),
+      ...authHeaders,
     },
-    ...options,
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    throw new Error(data.error || `Request failed (${res.status})`);
+    const err = new Error(data.error || `Request failed (${res.status})`);
+    err.status = res.status;
+    err.data = data;
+    throw err;
   }
   return data;
 }

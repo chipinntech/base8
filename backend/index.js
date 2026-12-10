@@ -21,6 +21,8 @@ import {
   getBudgetRules,
   fitCampaignDuration,
   checkWhatsappAdsReady,
+  getCampaignBreakdowns,
+  getDailyClicks,
 } from './metaClient.js';
 import {
   hashPassword,
@@ -65,6 +67,22 @@ app.use(
 );
 
 app.use(express.json({ limit: '10mb' }));
+
+// Store routes: only the signed-in owner may read or change a store, its wallet, ads, orders and leads
+app.use('/api/customers/:id', async (req, res, next) => {
+  try {
+    const db = readDb();
+    const customer = db.customers.find((c) => c.id === req.params.id);
+    if (!customer) return res.status(404).json({ error: 'Customer not found' });
+    const caller = await getCaller(req);
+    if (!caller) return res.status(401).json({ error: 'Please sign in again.' });
+    if (!callerOwnsStore(caller, customer)) return res.status(403).json({ error: 'This is not your store.' });
+    req.caller = caller;
+    next();
+  } catch (err) {
+    next(err);
+  }
+});
 
 function sanitizeCustomer(c) {
   // Leads are served on their own route (GET /api/customers/:id/leads) to keep this payload small
@@ -245,38 +263,48 @@ function chargeSmsFromWallet(customer, count, description) {
   return true;
 }
 
-/**
- * Resolve who is calling from the Bearer token (Base 8 signed token or Supabase session) and check
- * they own the store. Outside production, calls without a token are allowed for local testing.
- */
-async function requireStoreOwner(req, customer) {
+// Who is calling: from the Bearer token only (a Base 8 signed token or a Supabase session), never
+// from ids or emails in the request. Supabase lookups are cached briefly to keep requests fast.
+const callerCache = new Map(); // token -> { caller, expiresAt }
+async function getCaller(req) {
   const authHeader = String(req.headers.authorization || '');
-  const raw = authHeader.startsWith('Bearer ') ? authHeader.slice(7) : authHeader;
-  if (!raw) return process.env.NODE_ENV !== 'production';
-
-  let uid = '';
-  let email = '';
+  const raw = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : authHeader.trim();
+  if (!raw) return null;
   const verified = verifySignedToken(raw);
   if (verified) {
-    uid = verified.uid || '';
-    email = verified.email || '';
-  } else {
-    try {
-      const { supabaseAdmin, isSupabaseConfigured } = await import('./supabase.js');
-      if (isSupabaseConfigured && supabaseAdmin) {
-        const { data } = await supabaseAdmin.auth.getUser(raw);
-        uid = data?.user?.id || '';
-        email = data?.user?.email || '';
-      }
-    } catch {
-      // fall through to denial
-    }
+    return { uid: String(verified.uid || ''), email: String(verified.email || '').toLowerCase() };
   }
-  if (!uid && !email) return false;
-  return (
+  const cached = callerCache.get(raw);
+  if (cached && cached.expiresAt > Date.now()) return cached.caller;
+  let caller = null;
+  try {
+    const { supabaseAdmin, isSupabaseConfigured } = await import('./supabase.js');
+    if (isSupabaseConfigured && supabaseAdmin) {
+      const { data } = await supabaseAdmin.auth.getUser(raw);
+      if (data?.user?.id) {
+        caller = { uid: String(data.user.id), email: String(data.user.email || '').toLowerCase() };
+      }
+    }
+  } catch {
+    caller = null;
+  }
+  if (callerCache.size > 2000) callerCache.clear();
+  callerCache.set(raw, { caller, expiresAt: Date.now() + 60_000 });
+  return caller;
+}
+
+function callerOwnsStore(caller, customer) {
+  if (!caller || !customer) return false;
+  const { uid, email } = caller;
+  return Boolean(
     (uid && (customer.userId === uid || customer.id === `cust-${uid}`)) ||
-    (email && String(customer.userEmail || '').toLowerCase() === String(email).toLowerCase())
+    (email && String(customer.userEmail || '').toLowerCase() === email)
   );
+}
+
+/** True when the request comes from the store's owner. A request without a valid sign-in never is. */
+async function requireStoreOwner(req, customer) {
+  return callerOwnsStore(await getCaller(req), customer);
 }
 
 function getGrowthSettings(customer) {
@@ -640,10 +668,14 @@ app.post('/api/auth/login', async (req, res) => {
 });
 
 app.post('/api/auth/supabase-sync', async (req, res) => {
-  const { userId, email, brandName, phone, password } = req.body || {};
-  if (!email) {
-    return res.status(400).json({ error: 'Email is required' });
+  const { brandName, phone, password } = req.body || {};
+  // Who this is comes from the Supabase session token, never from the request body
+  const caller = await getCaller(req);
+  if (!caller?.email) {
+    return res.status(401).json({ error: 'Please sign in again.' });
   }
+  const userId = caller.uid;
+  const email = caller.email;
 
   const db = readDb();
   if (!db.users) db.users = [];
@@ -767,6 +799,10 @@ app.post('/api/auth/supabase-sync', async (req, res) => {
 
 
 app.post('/api/auth/google', (req, res) => {
+  // This local shortcut signed in whatever email it was sent, so it is off unless a developer turns it on
+  if (process.env.ALLOW_DEV_GOOGLE_LOGIN !== 'true') {
+    return res.status(410).json({ error: 'Sign in with Google from the login page.' });
+  }
   const { email, name } = req.body || {};
   const normalized = String(email || 'merchant@gmail.com').trim().toLowerCase();
   const db = readDb();
@@ -867,25 +903,15 @@ app.post('/api/auth/register', (req, res) => {
   });
 });
 
-app.get('/api/customers', (req, res) => {
+app.get('/api/customers', async (req, res) => {
   const db = readDb();
-  const { userId, email } = req.query;
+  // Only from the sign-in token: ids or emails in the query are ignored
+  const caller = await getCaller(req);
+  if (!caller) return res.status(401).json({ error: 'Please sign in again.' });
+  const effectiveUserId = caller.uid;
+  const effectiveEmail = caller.email;
 
-  const authHeader = req.headers.authorization;
-  let headerUserId = '';
-  let headerEmail = '';
-  if (authHeader) {
-    const raw = authHeader.startsWith('Bearer ') ? authHeader.slice(7) : authHeader;
-    const verified = verifySignedToken(raw);
-    if (verified) {
-      headerUserId = verified.uid;
-      headerEmail = verified.email;
-    }
-  }
-  const effectiveUserId = String(userId || headerUserId || '').trim();
-  const effectiveEmail = String(email || headerEmail || '').trim().toLowerCase();
-
-  if (effectiveUserId || effectiveEmail) {
+  {
     let userCustomers = db.customers.filter((c) => {
       const matchId = effectiveUserId && (c.userId === effectiveUserId || c.id === `cust-${effectiveUserId}`);
       const matchEmail =
@@ -950,14 +976,15 @@ app.get('/api/customers', (req, res) => {
 
     return res.json(userCustomers.map(sanitizeCustomer));
   }
-
-  // Fallback if no user filter specified
-  res.json(db.customers.map(sanitizeCustomer));
 });
 
 app.post('/api/customers', async (req, res) => {
   const db = readDb();
-  const { name, contactName, whatsappNumber, city, monthlyBudget, userId, userEmail } = req.body || {};
+  const caller = await getCaller(req);
+  if (!caller) return res.status(401).json({ error: 'Please sign in again.' });
+  const { name, contactName, whatsappNumber, city, monthlyBudget } = req.body || {};
+  const userId = caller.uid;
+  const userEmail = caller.email;
   if (!name || !whatsappNumber) {
     return res.status(400).json({ error: 'Business name and WhatsApp number are required.' });
   }
@@ -1075,14 +1102,11 @@ app.patch('/api/customers/:id', async (req, res) => {
 });
 
 app.post('/api/customers/:id/topup', async (req, res) => {
-  // In production, arbitrary direct manual top-ups are disabled unless authenticated with ADMIN_SECRET
-  if (process.env.NODE_ENV === 'production') {
-    const adminKey = req.headers['x-admin-key'];
-    if (!adminKey || adminKey !== process.env.ADMIN_SECRET) {
-      return res.status(403).json({
-        error: 'Direct manual top-ups are disabled in production. Please use Paystack MoMo deposit.',
-      });
-    }
+  // Manual credit is for Base 8 staff only: it needs the admin key, whatever the environment
+  const adminSecret = String(process.env.ADMIN_SECRET || '');
+  const adminKey = String(req.headers['x-admin-key'] || '');
+  if (adminSecret.length < 16 || adminKey !== adminSecret) {
+    return res.status(403).json({ error: 'Top up with MoMo or card through Paystack.' });
   }
 
   const db = readDb();
@@ -1126,6 +1150,9 @@ app.post('/api/wallet/paystack/initialize', async (req, res) => {
   const customer = db.customers.find((c) => c.id === customerId);
   if (!customer) {
     return res.status(404).json({ error: 'Customer not found.' });
+  }
+  if (!(await requireStoreOwner(req, customer))) {
+    return res.status(403).json({ error: 'Sign in as the store owner to top up.' });
   }
 
   const secretKey = (process.env.PAYSTACK_SECRET_KEY || '').trim();
@@ -1202,9 +1229,13 @@ app.post('/api/wallet/paystack/verify', async (req, res) => {
     return res.status(404).json({ error: 'Customer not found.' });
   }
 
-  // 1. Prevent transaction replay attacks (reference reuse)
-  const existingTx = (db.customers[idx].walletTransactions || []).some(
-    (t) => t.reference === String(reference)
+  if (!(await requireStoreOwner(req, db.customers[idx]))) {
+    return res.status(403).json({ error: 'Sign in as the store owner to top up.' });
+  }
+
+  // 1. A payment is credited once, to one store: check every store's history
+  const existingTx = db.customers.some((c) =>
+    (c.walletTransactions || []).some((t) => t.reference === String(reference))
   );
   if (existingTx) {
     return res.status(409).json({ error: 'This payment reference has already been credited.' });
@@ -1238,6 +1269,13 @@ app.post('/api/wallet/paystack/verify', async (req, res) => {
       });
     }
 
+    const paidFor = String(verifyData.data.metadata?.customerId || '');
+    if (paidFor && paidFor !== String(customerId)) {
+      return res.status(400).json({ error: 'This payment was made for a different store.' });
+    }
+    if (String(verifyData.data.currency || 'GHS').toUpperCase() !== 'GHS') {
+      return res.status(400).json({ error: 'Only cedi payments can be credited.' });
+    }
     verifiedAmount = Number(verifyData.data.amount) / 100; // convert pesewas to GHS
     const channel = verifyData.data.channel || '';
     if (channel === 'mobile_money') {
@@ -1386,6 +1424,15 @@ const sendHubtelSms = sendGhanaSms;
 // 1. Send 6-Digit OTP to Ghana Mobile (SailUp by Chipinntech)
 const handleSendOtp = async (req, res) => {
   const { customerId, phone } = req.body || {};
+  // Only a signed-in store owner can make Base 8 send (and pay for) a code
+  const otpDb = readDb();
+  const otpOwnerStore = otpDb.customers.find((c) => c.id === customerId);
+  if (!otpOwnerStore || !(await requireStoreOwner(req, otpOwnerStore))) {
+    return res.status(403).json({ error: 'Sign in as the store owner to verify a phone.' });
+  }
+  if (isRateLimited(`otp-store:${customerId}`, 8, 3600000)) {
+    return res.status(429).json({ error: 'Too many codes for this store. Try again in an hour.' });
+  }
   if (!phone) {
     return res.status(400).json({ error: 'Phone number is required.' });
   }
@@ -1462,7 +1509,7 @@ const handleVerifyOtp = async (req, res) => {
   const record = otpStore.get(normalized);
   const enteredCode = String(code).trim();
 
-  const isMasterOverride = (process.env.ALLOW_DEV_OTP === 'true' || process.env.NODE_ENV !== 'production') && enteredCode === '888888';
+  const isMasterOverride = process.env.ALLOW_DEV_OTP === 'true' && enteredCode === '888888';
   const isMatch = record && enteredCode === record.code;
 
   if (!record && !isMasterOverride) {
@@ -1482,7 +1529,10 @@ const handleVerifyOtp = async (req, res) => {
 
   const db = readDb();
   const idx = db.customers.findIndex((c) => c.id === customerId);
-  if (idx !== -1) {
+  if (idx === -1 || !(await requireStoreOwner(req, db.customers[idx]))) {
+    return res.status(403).json({ error: 'Sign in as the store owner to verify a phone.' });
+  }
+  {
     db.customers[idx].phoneVerified = true;
     db.customers[idx].verifiedPhone = normalized;
     db.customers[idx].verificationStatus = 'verified'; // Phone verification qualifies as verified
@@ -1516,6 +1566,9 @@ app.post('/api/verify/submit-kyc', async (req, res) => {
   const idx = db.customers.findIndex((c) => c.id === customerId);
   if (idx === -1) {
     return res.status(404).json({ error: 'Customer not found.' });
+  }
+  if (!(await requireStoreOwner(req, db.customers[idx]))) {
+    return res.status(403).json({ error: 'Sign in as the store owner to verify the store.' });
   }
 
   const customer = db.customers[idx];
@@ -1638,7 +1691,7 @@ app.post('/api/customers/:id/campaigns', async (req, res) => {
   const newCampaign = {
     id: `cmp-${Date.now()}`,
     name: String(name).trim(),
-    channel: String(channel || 'Facebook, Instagram & WhatsApp Status (Advantage+)'),
+    channel: String(channel || 'Facebook & Instagram').slice(0, 80),
     status: 'ACTIVE',
     mediaType: mediaType === 'video' ? 'video' : 'image',
     mediaUrl: String(mediaUrl || '').trim(),
@@ -1732,6 +1785,32 @@ app.post('/api/customers/:id/campaigns', async (req, res) => {
 
   // Attempt live push to Meta Ads API if merchant credentials exist
   const metaResult = await pushCampaignToMeta(db.customers[idx], newCampaign);
+
+  // No ad running on Meta means no charge: give the money back and say why, instead of keeping a
+  // campaign that looks active but never shows. (ALLOW_LOCAL_CAMPAIGNS=true keeps them for local testing.)
+  const launched = metaResult.synced && Array.isArray(metaResult.metaAdIds) && metaResult.metaAdIds.length > 0;
+  if (!launched && process.env.ALLOW_LOCAL_CAMPAIGNS !== 'true') {
+    if (metaResult.metaCampaignId) {
+      await deleteMetaCampaign(db.customers[idx], metaResult.metaCampaignId).catch(() => {});
+    }
+    db.customers[idx].walletBalance = Number((Number(db.customers[idx].walletBalance || 0) + campBudget).toFixed(2));
+    db.customers[idx].walletTransactions.unshift({
+      id: `tx-${Date.now()}-refund`,
+      type: 'credit',
+      amount: campBudget,
+      description: `Refund: "${String(name).trim()}" could not start on Meta`,
+      createdAt: new Date().toISOString(),
+    });
+    await saveDb(db);
+    const reason = String(metaResult.notice || '').replace(/^Saved locally\. Meta API sync notice: /, '').slice(0, 300);
+    console.warn('[Campaign Not Launched]:', db.customers[idx].id, reason);
+    return res.status(502).json({
+      error: `Meta did not start this ad, so your ${campBudget.toFixed(2)} cedis are back in your wallet. ${reason}`.trim(),
+      code: 'META_NOT_LAUNCHED',
+      customer: sanitizeCustomer(db.customers[idx]),
+    });
+  }
+
   newCampaign.metaSyncStatus = metaResult.status;
   newCampaign.metaCampaignId = metaResult.metaCampaignId || null;
   newCampaign.metaAdSetId = metaResult.metaAdSetId || null;
@@ -1767,7 +1846,10 @@ app.patch('/api/customers/:id/campaigns/:campaignId', async (req, res) => {
   const { status, name, budget, durationDays } = req.body || {};
 
   if (cIdx === -1) {
-    // Handle direct Meta-synced campaign not stored in local array
+    // Only stores with their own Meta account may manage campaigns Base 8 did not create
+    if (!db.customers[idx].useCustomMeta) {
+      return res.status(404).json({ error: 'Campaign not found' });
+    }
     const metaSync = await updateMetaCampaignStatus(db.customers[idx], req.params.campaignId, {
       status: status ? (String(status).toUpperCase() === 'PAUSED' ? 'PAUSED' : 'ACTIVE') : undefined,
       name: name ? String(name).trim() : undefined,
@@ -1785,11 +1867,12 @@ app.patch('/api/customers/:id/campaigns/:campaignId', async (req, res) => {
   if (name !== undefined && String(name).trim()) {
     campaigns[cIdx].name = String(name).trim();
   }
-  if (budget !== undefined && Number(budget) > 0) {
-    campaigns[cIdx].budget = Number(budget);
-  }
-  if (durationDays !== undefined && Number(durationDays) > 0) {
-    campaigns[cIdx].durationDays = Number(durationDays);
+  // The budget was paid from the wallet and set on Meta at launch. Changing it here would change
+  // neither, and would make the refund on delete wrong, so it is not allowed.
+  const budgetChanged = budget !== undefined && Number(budget) !== Number(campaigns[cIdx].budget);
+  const daysChanged = durationDays !== undefined && Number(durationDays) !== Number(campaigns[cIdx].durationDays);
+  if (budgetChanged || daysChanged) {
+    return res.status(400).json({ error: 'The budget and days of a running ad cannot be changed. To spend more, start a new ad.' });
   }
 
   let metaSync = null;
@@ -1814,24 +1897,33 @@ app.delete('/api/customers/:id/campaigns/:campaignId', async (req, res) => {
   const cIdx = campaigns.findIndex((c) => c.id === req.params.campaignId || c.metaCampaignId === req.params.campaignId);
 
   if (cIdx === -1) {
+    // Campaigns outside this store's list live in a shared ad account unless the store uses its own,
+    // so only a store with its own Meta account may delete them here
+    if (!db.customers[idx].useCustomMeta) {
+      return res.status(404).json({ error: 'Campaign not found' });
+    }
     const metaDelete = await deleteMetaCampaign(db.customers[idx], req.params.campaignId);
     return res.json({ ok: true, deletedId: req.params.campaignId, metaDelete, customer: sanitizeCustomer(db.customers[idx]) });
   }
 
-  const [removed] = campaigns.splice(cIdx, 1);
-
-  // Fetch real Meta spend BEFORE deleting so we refund only unspent budget to walletBalance
-  // Note: removed.spend is already in GHS (converted by metaClient.js), so do not multiply by 13.5 again
-  let spentGhs = Math.max(
-    Number(removed?.spendGhs || 0),
-    Number(removed?.spend || 0)
-  );
-  if (removed?.metaCampaignId) {
-    const spendInfo = await getMetaCampaignSpendGhs(db.customers[idx], removed.metaCampaignId);
-    if (spendInfo.ok) {
-      spentGhs = Math.max(spentGhs, spendInfo.spendGhs);
+  const target = campaigns[cIdx];
+  // removed.spend is already in GHS (converted by metaClient.js)
+  let spentGhs = Math.max(Number(target?.spendGhs || 0), Number(target?.spend || 0));
+  let metaDelete = null;
+  if (target?.metaCampaignId) {
+    // Refund only what Meta has not spent, and only once the ad has really stopped
+    const spendInfo = await getMetaCampaignSpendGhs(db.customers[idx], target.metaCampaignId);
+    if (!spendInfo.ok) {
+      return res.status(503).json({ error: 'Could not reach Meta to check what this ad spent. Nothing was changed; try again in a minute.' });
+    }
+    spentGhs = Math.max(spentGhs, spendInfo.spendGhs);
+    metaDelete = await deleteMetaCampaign(db.customers[idx], target.metaCampaignId);
+    if (!metaDelete.synced) {
+      return res.status(502).json({ error: `Meta did not stop this ad (${metaDelete.notice || 'unknown error'}). Nothing was changed; try again.` });
     }
   }
+
+  const [removed] = campaigns.splice(cIdx, 1);
 
   const allocatedBudget = Number(removed?.budget || 0);
   const refundedGhs = Math.max(0, Number((allocatedBudget - spentGhs).toFixed(2)));
@@ -1849,11 +1941,6 @@ app.delete('/api/customers/:id/campaigns/:campaignId', async (req, res) => {
       description: `Unspent budget refund from deleted campaign: ${removed.name || removed.id} (Budget GH₵ ${allocatedBudget.toFixed(2)} - Spent GH₵ ${spentGhs.toFixed(2)})`,
       createdAt: new Date().toISOString(),
     });
-  }
-
-  let metaDelete = null;
-  if (removed?.metaCampaignId) {
-    metaDelete = await deleteMetaCampaign(db.customers[idx], removed.metaCampaignId);
   }
 
   await saveDb(db);
@@ -1885,15 +1972,23 @@ app.post('/api/customers/:id/orders', (req, res) => {
     location: String(req.body?.location || 'Campus / Hostel Delivery').trim(),
     items: String(req.body?.items || 'Campus Fashion Order').trim(),
     amountGhs,
-    source: String(req.body?.source || 'Manual Campus Log'),
+    source: String(req.body?.source || 'Manual Campus Log').slice(0, 120),
     status: String(req.body?.status || 'Confirmed (WhatsApp)'),
     createdAt: new Date().toISOString(),
   };
+
+  // A sale logged from an ad (e.g. closed in a WhatsApp chat) counts toward that ad's results
+  const campaignId = req.body?.campaignId;
+  const cIdx = campaignId && Array.isArray(db.customers[idx].campaigns)
+    ? db.customers[idx].campaigns.findIndex((c) => c.id === campaignId)
+    : -1;
+  if (cIdx !== -1) {
+    newOrder.campaignId = campaignId;
+    if (!req.body?.source) newOrder.source = `Ad: ${db.customers[idx].campaigns[cIdx].name}`.slice(0, 120);
+  }
   db.customers[idx].funnel.ordersList.unshift(newOrder);
 
-  const campaignId = req.body?.campaignId;
-  if (campaignId && Array.isArray(db.customers[idx].campaigns)) {
-    const cIdx = db.customers[idx].campaigns.findIndex((c) => c.id === campaignId);
+  {
     if (cIdx !== -1) {
       db.customers[idx].campaigns[cIdx].orders =
         Number(db.customers[idx].campaigns[cIdx].orders || 0) + 1;
@@ -2106,8 +2201,12 @@ app.get('/api/customers/:id/meta', async (req, res) => {
   const ownMetaIds = (customer.campaigns || []).map((c) => c.metaCampaignId).filter(Boolean);
   let liveById = {};
   let liveNotice = '';
+  let dailyInsights = [];
   try {
-    liveById = await getCampaignInsightsByIds(customer, ownMetaIds);
+    [liveById, dailyInsights] = await Promise.all([
+      getCampaignInsightsByIds(customer, ownMetaIds),
+      getDailyClicks(customer, ownMetaIds).catch(() => []),
+    ]);
   } catch (err) {
     liveNotice = err.message;
   }
@@ -2129,6 +2228,7 @@ app.get('/api/customers/:id/meta', async (req, res) => {
       notice: liveNotice || undefined,
       summary: summarizeCampaignRows(ownRows),
       campaigns: ownRows,
+      dailyInsights,
     });
   }
 
@@ -2143,6 +2243,7 @@ app.get('/api/customers/:id/meta', async (req, res) => {
       }),
       ...ownRows.filter((r) => !listed.has(r.id)),
     ];
+    overview.dailyInsights = dailyInsights;
     res.json(overview);
   } catch (err) {
     console.warn('[Meta API Notice]:', err.message);
@@ -2155,17 +2256,38 @@ app.get('/api/customers/:id/meta', async (req, res) => {
   }
 });
 
-app.get('/api/groups', (req, res) => {
+// Real placement and age split for one campaign (the owner check runs before every store route)
+app.get('/api/customers/:id/campaigns/:campaignId/breakdown', async (req, res) => {
   const db = readDb();
+  const customer = db.customers.find((c) => c.id === req.params.id);
+  const camp = (customer?.campaigns || []).find((c) => c.id === req.params.campaignId || c.metaCampaignId === req.params.campaignId);
+  if (!camp?.metaCampaignId) return res.json({ platforms: [], ages: [] });
+  res.json(await getCampaignBreakdowns(customer, camp.metaCampaignId));
+});
+
+/** The caller's own store ids, or null when not signed in. */
+async function callerStoreIds(req, db) {
+  const caller = await getCaller(req);
+  if (!caller) return null;
+  return new Set(db.customers.filter((c) => callerOwnsStore(caller, c)).map((c) => c.id));
+}
+
+app.get('/api/groups', async (req, res) => {
+  const db = readDb();
+  const mine = await callerStoreIds(req, db);
+  if (!mine) return res.status(401).json({ error: 'Please sign in again.' });
   const { customerId } = req.query;
-  const groups = customerId
-    ? db.groups.filter((g) => g.customerId === customerId)
-    : db.groups;
+  const groups = (db.groups || []).filter((g) => mine.has(g.customerId) && (!customerId || g.customerId === customerId));
   res.json(groups);
 });
 
-app.post('/api/groups', (req, res) => {
+app.post('/api/groups', async (req, res) => {
   const db = readDb();
+  const mine = await callerStoreIds(req, db);
+  if (!mine) return res.status(401).json({ error: 'Please sign in again.' });
+  if (!mine.has(String(req.body?.customerId || ''))) {
+    return res.status(403).json({ error: 'This is not your store.' });
+  }
   const {
     customerId,
     groupName,
@@ -2209,11 +2331,15 @@ app.post('/api/groups', (req, res) => {
   res.status(201).json(newGroup);
 });
 
-app.patch('/api/groups/:id', (req, res) => {
+app.patch('/api/groups/:id', async (req, res) => {
   const db = readDb();
   const idx = db.groups.findIndex((g) => g.id === req.params.id);
   if (idx === -1) {
     return res.status(404).json({ error: 'Group not found' });
+  }
+  const mine = await callerStoreIds(req, db);
+  if (!mine || !mine.has(db.groups[idx].customerId)) {
+    return res.status(403).json({ error: 'This is not your group.' });
   }
   const body = req.body || {};
   db.groups[idx] = {
@@ -2661,7 +2787,7 @@ app.post('/api/funnels/:slug/order', (req, res) => {
     roomNumber,
     specsNote,
     paymentMethod,
-    items,
+    items: rawItems,
     ref,
     orderMode,
     attribution,
@@ -2676,12 +2802,25 @@ app.post('/api/funnels/:slug/order', (req, res) => {
     ? (db.customers[idx].campaigns || []).find((c) => c.id === campaignId)
     : null;
 
+  // Prices come from the store's own products, not from the buyer's browser
+  const catalog = new Map(
+    (db.customers[idx].funnel?.products || []).map((p) => [String(p.id), Number(p.price ?? p.priceGhs ?? 0)])
+  );
+  const items = Array.isArray(rawItems)
+    ? rawItems.slice(0, 30).filter((it) => it && typeof it === 'object').map((it) => {
+      const quantity = Math.min(50, Math.max(1, Math.round(Number(it.quantity || 1))));
+      const known = catalog.get(String(it.product_id || ''));
+      const unit = known > 0 ? known : Math.max(0, Number(it.unit_price || 0));
+      return { ...it, quantity, unit_price: unit, line_total: Number((unit * quantity).toFixed(2)) };
+    })
+    : rawItems;
+
   // Compute total order amount from items list if provided
   let amount = 0;
   if (Array.isArray(items) && items.length > 0) {
-    amount = items.reduce((sum, item) => sum + Number(item.line_total || (item.quantity * item.unit_price) || 0), 0);
+    amount = items.reduce((sum, item) => sum + Number(item.line_total || 0), 0);
   } else {
-    amount = Number(priceGhs || db.customers[idx].funnel.priceGhs || 250);
+    amount = Number(db.customers[idx].funnel.priceGhs || priceGhs || 0);
   }
 
   // Welcome code from lead capture: single use, at most half the order
@@ -3939,7 +4078,14 @@ async function runAutoRules() {
         const placed = Number(camp.orders || 0);
         const spend = Number(ins.spend || 0);
         let reason = '';
-        if (placed === 0 && spend >= maxCpa * 2.5) {
+        // Only ads that send people to the Base 8 store can be judged by store orders. Chat ads sell in
+        // WhatsApp, so "no orders" means nothing there: they are judged by chats, plus any logged sales.
+        const isChatAd = camp.adType === 'whatsapp_chat';
+        const ordersVisible = !isChatAd && (camp.destinationType || 'funnel') === 'funnel';
+        const chats = Number(ins.messages || 0);
+        if (isChatAd && placed === 0 && chats === 0 && spend >= maxCpa * 2.5) {
+          reason = `spent GH₵ ${spend.toFixed(2)} and nobody has started a chat`;
+        } else if (ordersVisible && placed === 0 && spend >= maxCpa * 2.5) {
           reason = `spent GH₵ ${spend.toFixed(2)} with no orders (break-even is GH₵ ${maxCpa.toFixed(2)} per order)`;
         } else if (placed > 0 && spend >= maxCpa * 3 && spend / placed > maxCpa * 1.5) {
           reason = `cost per order is GH₵ ${(spend / placed).toFixed(2)}, above your break-even of GH₵ ${maxCpa.toFixed(2)}`;
