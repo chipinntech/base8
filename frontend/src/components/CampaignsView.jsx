@@ -42,6 +42,7 @@ import {
 } from 'lucide-react';
 import { apiFetch, formatGhs } from '../api';
 import VerificationModal from './VerificationModal';
+import WhatsAppAdsSetup from './WhatsAppAdsSetup';
 import { compressImage, formatBytes } from '../utils/imageCompressor';
 
 // Each preset maps to verified Meta map pins in backend/metaClient.js (GHANA_LOCATION_TARGETS)
@@ -62,6 +63,93 @@ const AUDIENCE_SUGGESTIONS = [
   'Beauty & Hair products',
   'Hostel food & Drinks',
 ];
+
+// What the seller wants from the ad decides where it sends people, its button and what Meta optimises for
+const GOALS = [
+  {
+    id: 'messages',
+    label: 'More WhatsApp chats',
+    icon: MessageCircle,
+    what: 'People tap the ad and a WhatsApp chat with you opens.',
+    bestFor: 'You answer questions and close sales in chat.',
+    meta: 'Meta shows it to people who often message businesses.',
+    destinationType: 'whatsapp',
+    cta: 'SEND_WHATSAPP_MESSAGE',
+    goalLabel: 'WhatsApp chats',
+  },
+  {
+    id: 'orders',
+    label: 'Orders on my store',
+    icon: ShoppingBag,
+    what: 'People land on your Base 8 store and order there.',
+    bestFor: 'Buyers can order without asking you questions first.',
+    meta: 'Meta learns from the people who order and finds more like them.',
+    destinationType: 'funnel',
+    cta: 'ORDER_NOW',
+    goalLabel: 'Store orders',
+  },
+  {
+    id: 'leads',
+    label: 'Phone numbers to call back',
+    icon: Users,
+    what: 'People fill your short form and you call them.',
+    bestFor: 'Pricey items or services that need a conversation.',
+    meta: 'Meta sends people to your form. Each one lands in Leads.',
+    destinationType: 'website',
+    cta: 'SIGN_UP',
+    goalLabel: 'Call-back leads',
+  },
+  {
+    id: 'website',
+    label: 'Visits to my own website',
+    icon: Globe,
+    what: 'People go to a website you already have.',
+    bestFor: 'You sell on your own site, not on Base 8.',
+    meta: 'Meta finds people who open links and wait for the page to load.',
+    destinationType: 'website',
+    cta: 'SHOP_NOW',
+    goalLabel: 'Website visits',
+  },
+  {
+    id: 'instagram',
+    label: 'Instagram profile visits',
+    icon: Instagram,
+    what: 'People open your Instagram page.',
+    bestFor: 'Growing followers who buy later.',
+    meta: 'Meta finds people who tap links. It cannot count follows or DMs.',
+    destinationType: 'instagram',
+    cta: 'LEARN_MORE',
+    goalLabel: 'Instagram visits',
+  },
+];
+
+const CTA_LABELS = {
+  SEND_WHATSAPP_MESSAGE: 'Send WhatsApp message',
+  CONTACT_US: 'Contact us',
+  ORDER_NOW: 'Order now',
+  SHOP_NOW: 'Shop now',
+  LEARN_MORE: 'Learn more',
+  SIGN_UP: 'Sign up',
+  GET_QUOTE: 'Get quote',
+};
+
+// The buttons Meta allows for each goal
+const CTA_OPTIONS = {
+  messages: ['SEND_WHATSAPP_MESSAGE'],
+  orders: ['ORDER_NOW', 'SHOP_NOW', 'LEARN_MORE'],
+  leads: ['SIGN_UP', 'GET_QUOTE', 'LEARN_MORE'],
+  website: ['SHOP_NOW', 'ORDER_NOW', 'LEARN_MORE'],
+  instagram: ['LEARN_MORE'],
+};
+
+const AUDIENCE_PRESETS = [
+  { id: 'students', label: 'Students', sub: '18–26, around campus', age: '18–26', location: 'Legon & East Legon' },
+  { id: 'workers', label: 'Young workers', sub: '22–35, in the city', age: '22–35', location: 'All Accra' },
+  { id: 'grownups', label: 'Professionals & parents', sub: '28–50, in the city', age: '28–50', location: 'All Accra' },
+  { id: 'everyone', label: 'Everyone', sub: '18–65, all of Ghana', age: '18–65', location: 'All Ghana' },
+];
+
+const AGE_OPTIONS = ['18–24', '18–26', '18–35', '22–35', '25–45', '28–50', '30–60', '18–65'];
 
 const DEFAULT_CAMPAIGN_IMAGES = [
   'https://images.unsplash.com/photo-1509631179647-0177331693ae?auto=format&fit=crop&w=800&q=80',
@@ -151,11 +239,12 @@ export default function CampaignsView({ customer, metaData, onCustomerUpdated, o
   // Form states
   const [name, setName] = useState('');
   const [goal, setGoal] = useState('WhatsApp Orders');
+  const [objective, setObjective] = useState(''); // a GOALS id, picked in step 1
   const [channel, setChannel] = useState('Facebook, Instagram & WhatsApp Status (Advantage+)');
   const [mediaType, setMediaType] = useState('image');
   const [mediaUrl, setMediaUrl] = useState('');
   const [location, setLocation] = useState('Legon & East Legon');
-  const [ageRange, setAgeRange] = useState('18–26');
+  const [ageRange, setAgeRange] = useState('18–35');
   const [gender, setGender] = useState('All');
   const [interests, setInterests] = useState('Campus students, streetwear, sneakers');
   const [budget, setBudget] = useState('500');
@@ -196,11 +285,20 @@ export default function CampaignsView({ customer, metaData, onCustomerUpdated, o
   const [retargetVisitors, setRetargetVisitors] = useState(false);
   const [advantageAudience, setAdvantageAudience] = useState(false);
   const [minDailyGhs, setMinDailyGhs] = useState(17);
+  const [ghsPerUsd, setGhsPerUsd] = useState(0);
+  // Home's "New Campaign" button opens this builder
+  useEffect(() => {
+    if (sessionStorage.getItem('base8_open_campaign_builder')) {
+      sessionStorage.removeItem('base8_open_campaign_builder');
+      setShowCreate(true);
+    }
+  }, []);
   useEffect(() => {
     if (!showCreate) return;
     apiFetch('/api/meta/budget-rules')
       .then((r) => {
         if (Number(r?.minDailyGhs) > 0) setMinDailyGhs(Number(r.minDailyGhs));
+        if (Number(r?.effectiveGhsPerUsd) > 0) setGhsPerUsd(Number(r.effectiveGhsPerUsd));
       })
       .catch(() => {});
   }, [showCreate]);
@@ -228,6 +326,7 @@ export default function CampaignsView({ customer, metaData, onCustomerUpdated, o
       cpc: live.cpc ?? cc.cpc,
       cpm: live.cpm ?? cc.cpm,
       leads: live.leads ?? cc.leads,
+      messages: live.messages ?? cc.messages,
     };
   });
   const mergedCampaigns = customer.useCustomMeta
@@ -246,6 +345,25 @@ export default function CampaignsView({ customer, metaData, onCustomerUpdated, o
   const runDays = Math.max(0, Math.min(requestedDays, maxRunDays));
   const budgetTooSmall = maxRunDays < 1;
   const dailyEstimate = runDays > 0 ? Number(budget || 0) / runDays : 0;
+
+  const goalInfo = GOALS.find((g) => g.id === objective) || null;
+  const whatsappReady = Boolean(customer?.whatsappAds?.ready);
+  const isChatAd = objective === 'messages' && whatsappReady;
+  const formLink = customer?.funnel?.slug ? `${window.location.origin}/form/${customer.funnel.slug}` : '';
+  const formOpen = Boolean(customer?.leadForm?.enabled) && Boolean(formLink);
+  // The button people actually see: a link ad cannot show Meta's WhatsApp button
+  const shownCta = callToAction === 'SEND_WHATSAPP_MESSAGE' && !isChatAd ? 'CONTACT_US' : callToAction;
+
+  function chooseGoal(id) {
+    const g = GOALS.find((x) => x.id === id);
+    if (!g) return;
+    setObjective(id);
+    setGoal(g.goalLabel);
+    setDestinationType(g.destinationType);
+    setCallToAction(g.cta);
+    if (id === 'leads' && formLink) setCustomDestinationUrl(formLink);
+    if (id === 'website' && customDestinationUrl === formLink) setCustomDestinationUrl('');
+  }
 
   function getFinalDestination() {
     if (destinationType === 'whatsapp') {
@@ -268,6 +386,9 @@ export default function CampaignsView({ customer, metaData, onCustomerUpdated, o
         label: handle ? `@${handle}` : 'Instagram Profile',
       };
     }
+    if (objective === 'leads' && formLink) {
+      return { type: 'website', url: formLink, label: 'Your call-back form' };
+    }
     if (destinationType === 'website') {
       const rawUrl = (customDestinationUrl || '').trim();
       const validUrl = rawUrl ? (rawUrl.startsWith('http') ? rawUrl : `https://${rawUrl}`) : window.location.origin;
@@ -287,6 +408,7 @@ export default function CampaignsView({ customer, metaData, onCustomerUpdated, o
   function resetForm() {
     setName('');
     setGoal('WhatsApp Orders');
+    setObjective('');
     setChannel('Facebook, Instagram & WhatsApp Status (Advantage+)');
     setMediaType('image');
     setMediaUrl('');
@@ -304,7 +426,7 @@ export default function CampaignsView({ customer, metaData, onCustomerUpdated, o
     );
     setCallToAction('SEND_WHATSAPP_MESSAGE');
     setLocation('Legon & East Legon');
-    setAgeRange('18–26');
+    setAgeRange('18–35');
     setGender('All');
     setInterests('Campus students, streetwear, sneakers');
     setBudget('500');
@@ -432,6 +554,8 @@ export default function CampaignsView({ customer, metaData, onCustomerUpdated, o
           adHeadline,
           adPrimaryText,
           callToAction,
+          adType: isChatAd ? 'whatsapp_chat' : 'link',
+          whatsappMessage: isChatAd ? whatsappMsg : undefined,
           creatives: extraCreatives.map((c) => ({
             mediaUrl: c.mediaUrl,
             adHeadline: c.adHeadline || adHeadline,
@@ -719,6 +843,18 @@ export default function CampaignsView({ customer, metaData, onCustomerUpdated, o
             <p className="text-[11px] text-slate-500 mt-1">
               Click-to-order conversion rate: <strong className="text-slate-800">{clicks > 0 ? ((orders / clicks) * 100).toFixed(1) : '0'}%</strong>
             </p>
+            {selectedCampaign.adType === 'whatsapp_chat' && (
+              <div className="mt-3 pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+                <span className="text-xs text-slate-600">
+                  WhatsApp chats started: <strong className="font-mono text-slate-900">{Number(selectedCampaign.messages || 0)}</strong>
+                </span>
+                {Number(selectedCampaign.messages || 0) > 0 && spend > 0 && (
+                  <span className="text-xs text-slate-400">
+                    <strong className="font-mono text-slate-700">{formatGhs(spend / Number(selectedCampaign.messages))}</strong> per chat
+                  </span>
+                )}
+              </div>
+            )}
             {selectedCampaign.capturedLeads !== undefined && (
               <div className="mt-3 pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
                 <span className="text-xs text-slate-600">
@@ -1178,10 +1314,10 @@ export default function CampaignsView({ customer, metaData, onCustomerUpdated, o
                     </div>
                     <div className="border-x border-slate-200/60">
                       <div className="text-[10px] uppercase font-bold tracking-wider text-slate-400 flex items-center justify-center gap-0.5">
-                        Clicks
+                        {c.adType === 'whatsapp_chat' ? 'Chats' : 'Clicks'}
                       </div>
                       <div className="text-xs font-bold text-slate-900 font-mono mt-0.5">
-                        {Number(c.clicks || 0).toLocaleString()}
+                        {Number((c.adType === 'whatsapp_chat' ? c.messages : c.clicks) || 0).toLocaleString()}
                       </div>
                     </div>
                     <div className="border-r border-slate-200/60" title="People who left their number after this ad, without buying yet">
@@ -1263,12 +1399,13 @@ export default function CampaignsView({ customer, metaData, onCustomerUpdated, o
                 </div>
                 <div>
                   <h3 className="text-base font-bold text-slate-900 leading-tight">
-                    {step === 1 && 'Campaign Basics & Creative'}
-                    {step === 2 && 'Target Campus & Audience'}
-                    {step === 3 && 'Budget & Duration'}
-                    {step === 4 && 'Review & Launch'}
+                    {step === 1 && 'What do you want from this ad?'}
+                    {step === 2 && 'Ad & where it sends people'}
+                    {step === 3 && 'Who should see it'}
+                    {step === 4 && 'Budget & Duration'}
+                    {step === 5 && 'Review & Launch'}
                   </h3>
-                  <p className="text-xs text-slate-500">Step {step} of 4</p>
+                  <p className="text-xs text-slate-500">Step {step} of 5</p>
                 </div>
               </div>
               <button
@@ -1284,15 +1421,107 @@ export default function CampaignsView({ customer, metaData, onCustomerUpdated, o
             <div className="h-1 w-full bg-slate-100">
               <div
                 className="h-full bg-emerald-500 transition-all duration-300"
-                style={{ width: `${(step / 4) * 100}%` }}
+                style={{ width: `${(step / 5) * 100}%` }}
               />
             </div>
 
             {/* Modal Scrollable Body */}
             <div className="p-6 overflow-y-auto flex-1 space-y-5">
               
-              {/* STEP 1: BASICS & CREATIVE */}
+              {/* STEP 1: GOAL. Decides the destination, the button and what Meta optimises for */}
               {step === 1 && (
+                <div className="space-y-4 animate-in fade-in duration-200">
+                  <p className="text-xs text-slate-600 leading-relaxed">
+                    Pick one. Base 8 sets up the ad around it, and Meta shows it to the people most likely to do exactly that.
+                  </p>
+
+                  <div role="radiogroup" aria-label="Goal" className="space-y-2">
+                    {GOALS.map((g) => {
+                      const Icon = g.icon;
+                      const selected = objective === g.id;
+                      return (
+                        <div key={g.id} className="space-y-2">
+                        <button
+                          type="button"
+                          role="radio"
+                          aria-checked={selected}
+                          onClick={() => chooseGoal(g.id)}
+                          className={`w-full text-left p-3.5 rounded-2xl border transition-colors cursor-pointer flex items-start gap-3 ${
+                            selected ? 'border-slate-950 ring-1 ring-slate-950 bg-white' : 'border-slate-200 bg-white hover:border-slate-300'
+                          }`}
+                        >
+                          <span className={`h-9 w-9 rounded-xl flex items-center justify-center shrink-0 ${selected ? 'bg-slate-950 text-white' : 'bg-slate-100 text-slate-600'}`}>
+                            <Icon className="h-4 w-4" />
+                          </span>
+                          <span className="min-w-0 flex-1">
+                            <span className="block text-sm font-bold text-slate-950">{g.label}</span>
+                            <span className="block text-xs text-slate-600 mt-0.5">{g.what}</span>
+                            <span className="block text-[11px] text-slate-500 mt-1">
+                              <strong className="font-semibold text-slate-700">Best if:</strong> {g.bestFor}
+                            </span>
+                            {selected && <span className="block text-[11px] text-slate-500 mt-0.5">{g.meta}</span>}
+                          </span>
+                          <span className={`mt-1 h-4 w-4 rounded-full border-2 shrink-0 ${selected ? 'border-slate-950 bg-slate-950 shadow-[inset_0_0_0_2px_white]' : 'border-slate-300'}`} />
+                        </button>
+                        {selected && (
+                          <>
+                        {objective === 'messages' && (
+                          whatsappReady ? (
+                            <div className="p-3.5 rounded-2xl border border-emerald-200 bg-emerald-50/60 text-xs text-slate-700">
+                              <div className="font-bold text-slate-950 flex items-center gap-1.5">
+                                <CheckCircle2 className="h-4 w-4 text-emerald-600" /> Runs as a real WhatsApp chat ad
+                              </div>
+                              <p className="mt-1">
+                                From {customer.whatsappAds.pageName}
+                                {customer.whatsappAds.whatsappNumber ? `. Chats go to +${customer.whatsappAds.whatsappNumber}` : ''}. Meta counts chats started, so
+                                you can see what each chat costs.
+                              </p>
+                            </div>
+                          ) : (
+                            <div className="space-y-3">
+                              <WhatsAppAdsSetup customer={customer} onCustomerUpdated={onCustomerUpdated} compact />
+                              <div className="p-3 rounded-xl border border-amber-200 bg-amber-50/70 text-[11px] text-slate-700 leading-relaxed">
+                                <strong className="text-slate-900">Not now?</strong> You can still launch today as a WhatsApp link ad. It also opens WhatsApp, but
+                                Meta only looks for people who tap, not people who chat, so you usually get fewer chats for the same money.
+                              </div>
+                            </div>
+                          )
+                        )}
+      
+                        {objective === 'leads' && !formOpen && (
+                          <div className="p-3.5 rounded-2xl border border-amber-200 bg-amber-50/70 text-xs text-slate-700 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                            <span>Your call-back form is off. Turn it on in Leads → Form, then come back.</span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                resetForm();
+                                onNavigate && onNavigate('leads');
+                              }}
+                              className="h-9 px-4 rounded-full bg-slate-950 hover:bg-slate-800 text-white text-xs font-semibold shrink-0 cursor-pointer"
+                            >
+                              Open Leads
+                            </button>
+                          </div>
+                        )}
+                          </>
+                        )}
+                        </div>
+                      );
+                    })}
+                  </div>
+
+                  {!objective && (
+                    <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 text-[11px] text-slate-600 leading-relaxed">
+                      <strong className="text-slate-800">Not sure?</strong> Think about where your buyers usually say yes. In a WhatsApp chat: pick{' '}
+                      <em>WhatsApp chats</em>. At checkout: <em>Orders on my store</em>. On a phone call: <em>Phone numbers</em>.
+                    </div>
+                  )}
+
+                </div>
+              )}
+
+              {/* STEP 2: BASICS & CREATIVE */}
+              {step === 2 && (
                 <div className="space-y-4 animate-in fade-in duration-200">
                   <div>
                     <label className="block text-xs font-semibold text-slate-800 mb-1.5">
@@ -1311,26 +1540,14 @@ export default function CampaignsView({ customer, metaData, onCustomerUpdated, o
                     </p>
                   </div>
 
-                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="grid grid-cols-1 gap-3">
                     <div>
                       <label className="block text-xs font-semibold text-slate-800 mb-1.5">
-                        Primary Goal
+                        Where the ad shows
                       </label>
-                      <select
-                        value={goal}
-                        onChange={(e) => setGoal(e.target.value)}
-                        className="w-full text-sm px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white focus:outline-none focus:border-emerald-600"
-                      >
-                        <option value="WhatsApp Orders">WhatsApp Orders (Direct Sales)</option>
-                        <option value="Funnel Leads">Funnel Leads (Interested Buyers)</option>
-                        <option value="Campus Awareness">Campus Awareness (Viral Reach)</option>
-                      </select>
-                    </div>
-
-                    <div>
-                      <label className="block text-xs font-semibold text-slate-800 mb-1.5">
-                        Channel Mix (Meta Placements)
-                      </label>
+                      {isChatAd && (
+                        <p className="text-[11px] text-slate-500 mb-1.5">Chat ads show on Facebook and Instagram. WhatsApp Status is left out for them.</p>
+                      )}
                       <select
                         value={channel}
                         onChange={(e) => setChannel(e.target.value)}
@@ -1354,44 +1571,22 @@ export default function CampaignsView({ customer, metaData, onCustomerUpdated, o
 
                   {/* Campaign Traffic Destination */}
                   <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200/80 space-y-3">
-                    <div>
-                      <span className="text-xs font-bold text-slate-900 block">
-                        Traffic Destination
-                      </span>
-                      <span className="text-[11px] text-slate-500">
-                        Choose where buyers land when they tap your Meta ad or group link
-                      </span>
-                    </div>
-
-                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                      {[
-                        { id: 'funnel', label: 'Store Webpage', icon: Store, sub: 'Base 8 Funnel' },
-                        { id: 'whatsapp', label: 'WhatsApp', icon: MessageCircle, sub: 'Direct Order' },
-                        { id: 'instagram', label: 'Instagram', icon: Instagram, sub: 'Profile / DM' },
-                        { id: 'website', label: 'Own Website', icon: Globe, sub: 'External URL' },
-                      ].map((item) => {
-                        const Icon = item.icon;
-                        const isSelected = destinationType === item.id;
-                        return (
-                          <button
-                            key={item.id}
-                            type="button"
-                            onClick={() => setDestinationType(item.id)}
-                            className={`p-2.5 rounded-xl border text-left transition-all cursor-pointer flex flex-col justify-between ${
-                              isSelected
-                                ? 'bg-white border-slate-950 text-slate-950 shadow-xs ring-1 ring-slate-950'
-                                : 'bg-white/60 border-slate-200 text-slate-600 hover:bg-white hover:border-slate-300'
-                            }`}
-                          >
-                            <div className="flex items-center justify-between mb-1">
-                              <Icon className={`w-4 h-4 ${isSelected ? 'text-slate-950' : 'text-slate-400'}`} />
-                              {isSelected && <span className="w-1.5 h-1.5 rounded-full bg-[#84CC16]" />}
-                            </div>
-                            <div className="text-xs font-bold leading-tight">{item.label}</div>
-                            <div className="text-[10px] text-slate-400 font-mono mt-0.5">{item.sub}</div>
-                          </button>
-                        );
-                      })}
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="min-w-0">
+                        <span className="text-xs font-bold text-slate-900 block">
+                          Goal: {goalInfo?.label || 'not picked'}
+                        </span>
+                        <span className="text-[11px] text-slate-500">
+                          {isChatAd ? 'A WhatsApp chat ad. The button opens a chat with you.' : goalInfo?.what}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setStep(1)}
+                        className="h-8 px-3 shrink-0 rounded-full border border-slate-200 bg-white text-[11px] font-semibold text-slate-700 hover:bg-slate-100 cursor-pointer"
+                      >
+                        Change
+                      </button>
                     </div>
 
                     {/* Destination-specific input fields */}
@@ -1445,7 +1640,7 @@ export default function CampaignsView({ customer, metaData, onCustomerUpdated, o
 
                     {destinationType === 'whatsapp' && (
                       <div className="space-y-2 pt-1">
-                        <div>
+                        {!isChatAd && <div>
                           <label className="block text-[11px] font-semibold text-slate-700 mb-1">
                             WhatsApp Number (with country code)
                           </label>
@@ -1456,18 +1651,20 @@ export default function CampaignsView({ customer, metaData, onCustomerUpdated, o
                             onChange={(e) => setWhatsappPhone(e.target.value)}
                             className="w-full text-xs px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white font-mono focus:outline-none focus:border-slate-950"
                           />
-                        </div>
+                        </div>}
                         <div>
                           <label className="block text-[11px] font-semibold text-slate-700 mb-1">
-                            Pre-filled Buyer Greeting Message
+                            Message typed for the buyer
                           </label>
                           <input
                             type="text"
                             placeholder="e.g. Hi! I saw your ad on Instagram and would like to order."
                             value={whatsappMsg}
                             onChange={(e) => setWhatsappMsg(e.target.value)}
+                            maxLength={300}
                             className="w-full text-xs px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white focus:outline-none focus:border-slate-950"
                           />
+                          <p className="mt-1 text-[11px] text-slate-500">They just press send. Mention the product so you know which ad they came from.</p>
                         </div>
                       </div>
                     )}
@@ -1487,7 +1684,13 @@ export default function CampaignsView({ customer, metaData, onCustomerUpdated, o
                       </div>
                     )}
 
-                    {destinationType === 'website' && (
+                    {objective === 'leads' && (
+                      <div className="p-3 rounded-xl bg-white border border-slate-200 text-xs text-slate-600 break-all">
+                        Sends people to your form: <strong className="font-mono text-slate-900">{formLink}</strong>
+                      </div>
+                    )}
+
+                    {destinationType === 'website' && objective !== 'leads' && (
                       <div className="pt-1">
                         <label className="block text-[11px] font-semibold text-slate-700 mb-1">
                           Custom Website / Store URL
@@ -1696,18 +1899,26 @@ export default function CampaignsView({ customer, metaData, onCustomerUpdated, o
 
                       <div>
                         <label className="block text-[11px] font-semibold text-slate-700 mb-1">
-                          Call-to-Action (CTA Button)
+                          Button on the ad
                         </label>
-                        <select
-                          value={callToAction}
-                          onChange={(e) => setCallToAction(e.target.value)}
-                          className="w-full text-xs px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white focus:outline-none focus:border-slate-950 font-semibold"
-                        >
-                          <option value="SEND_WHATSAPP_MESSAGE">Send WhatsApp Message</option>
-                          <option value="ORDER_NOW">Order Now</option>
-                          <option value="SHOP_NOW">Shop Now</option>
-                          <option value="LEARN_MORE">Learn More</option>
-                        </select>
+                        {(CTA_OPTIONS[objective] || []).length > 1 ? (
+                          <select
+                            value={callToAction}
+                            onChange={(e) => setCallToAction(e.target.value)}
+                            className="w-full text-xs px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white focus:outline-none focus:border-slate-950 font-semibold"
+                          >
+                            {CTA_OPTIONS[objective].map((v) => (
+                              <option key={v} value={v}>{CTA_LABELS[v]}</option>
+                            ))}
+                          </select>
+                        ) : (
+                          <div className="w-full text-xs px-3.5 py-2.5 rounded-xl border border-slate-200 bg-slate-50 font-semibold text-slate-800">
+                            {CTA_LABELS[shownCta]}
+                            {objective === 'messages' && !isChatAd && (
+                              <span className="block font-normal text-[11px] text-slate-500 mt-0.5">Meta only allows the WhatsApp button on chat ads.</span>
+                            )}
+                          </div>
+                        )}
                       </div>
                     </div>
                   </div>
@@ -1715,8 +1926,35 @@ export default function CampaignsView({ customer, metaData, onCustomerUpdated, o
               )}
 
               {/* STEP 2: TARGET LOCATION & AUDIENCE */}
-              {step === 2 && (
+              {step === 3 && (
                 <div className="space-y-4 animate-in fade-in duration-200">
+                  <div>
+                    <span className="block text-xs font-semibold text-slate-800">Who buys this?</span>
+                    <span className="block text-[11px] text-slate-500 mb-2">A starting point. You can change anything below.</span>
+                    <div className="grid grid-cols-2 gap-2">
+                      {AUDIENCE_PRESETS.map((a) => {
+                        const on = ageRange === a.age && location === a.location;
+                        return (
+                          <button
+                            key={a.id}
+                            type="button"
+                            aria-pressed={on}
+                            onClick={() => {
+                              setAgeRange(a.age);
+                              setLocation(a.location);
+                            }}
+                            className={`p-2.5 min-h-11 rounded-xl border text-left cursor-pointer transition-colors ${
+                              on ? 'border-slate-950 ring-1 ring-slate-950 bg-white' : 'border-slate-200 bg-white hover:border-slate-300'
+                            }`}
+                          >
+                            <span className="block text-xs font-bold text-slate-900">{a.label}</span>
+                            <span className="block text-[11px] text-slate-500">{a.sub}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
                   <div>
                     <label className="block text-xs font-semibold text-slate-800 mb-1.5">
                       Target Campus or City Location
@@ -1761,10 +1999,9 @@ export default function CampaignsView({ customer, metaData, onCustomerUpdated, o
                         onChange={(e) => setAgeRange(e.target.value)}
                         className="w-full text-sm px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white focus:outline-none focus:border-emerald-600"
                       >
-                        <option value="18–24">18–24 (Undergrads)</option>
-                        <option value="18–26">18–26 (Campus &amp; Postgrad)</option>
-                        <option value="18–35">18–35 (Young Adults)</option>
-                        <option value="25–45">25–45 (Professionals)</option>
+                        {AGE_OPTIONS.map((a) => (
+                          <option key={a} value={a}>{a}</option>
+                        ))}
                       </select>
                     </div>
 
@@ -1822,7 +2059,7 @@ export default function CampaignsView({ customer, metaData, onCustomerUpdated, o
               )}
 
               {/* STEP 3: BUDGET & DURATION */}
-              {step === 3 && (
+              {step === 4 && (
                 <div className="space-y-4 animate-in fade-in duration-200">
                   <div>
                     <div className="flex items-center justify-between mb-1.5">
@@ -1913,6 +2150,11 @@ export default function CampaignsView({ customer, metaData, onCustomerUpdated, o
                       : runDays < requestedDays
                       ? `Meta's minimum is US$1 a day (about ${formatGhs(minDailyGhs)}), so your ${formatGhs(Number(budget || 0))} covers ${runDays} day${runDays > 1 ? 's' : ''} of the ${requestedDays} you picked. Your ad stops on its own when the budget is used, and you can top up and relaunch any time.`
                       : `Runs ${runDays} day${runDays > 1 ? 's' : ''}, then stops on its own. Meta can never spend more than ${formatGhs(Number(budget || 0))}.`}
+                    {!budgetTooSmall && ghsPerUsd > 0 && Number(budget || 0) > 0 && (
+                      <span className="block mt-1 text-slate-500">
+                        Meta charges in dollars: about US${(Number(budget || 0) / ghsPerUsd).toFixed(2)} reaches Meta (₵{ghsPerUsd.toFixed(2)} per US$1, including exchange costs and Base 8's 10% fee).
+                      </span>
+                    )}
                   </div>
 
                   {/* Calculated metrics estimate */}
@@ -2031,7 +2273,7 @@ export default function CampaignsView({ customer, metaData, onCustomerUpdated, o
               )}
 
               {/* STEP 4: REVIEW & LAUNCH */}
-              {step === 4 && (
+              {step === 5 && (
                 <div className="space-y-4 animate-in fade-in duration-200">
                   <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200 space-y-3">
                     <div className="flex items-start justify-between gap-3 pb-3 border-b border-slate-200">
@@ -2068,10 +2310,18 @@ export default function CampaignsView({ customer, metaData, onCustomerUpdated, o
                       <span className="font-medium text-slate-700">{interests}</span>
                     </div>
 
+                    <div className="pt-2 border-t border-slate-200 text-xs flex items-center justify-between gap-3">
+                      <span className="text-slate-400">Goal</span>
+                      <span className="font-semibold text-slate-900 text-right">
+                        {goalInfo?.label}
+                        {objective === 'messages' && (isChatAd ? ' (chat ad)' : ' (link ad)')}
+                      </span>
+                    </div>
+
                     <div className="pt-2 border-t border-slate-200 text-xs flex items-center justify-between">
-                      <span className="text-slate-400">Traffic Destination</span>
+                      <span className="text-slate-400">Sends people to</span>
                       <span className="font-semibold text-slate-900 truncate max-w-[280px]">
-                        {getFinalDestination().label}
+                        {isChatAd ? `WhatsApp chat${customer.whatsappAds?.whatsappNumber ? ` (+${customer.whatsappAds.whatsappNumber})` : ''}` : getFinalDestination().label}
                       </span>
                     </div>
 
@@ -2083,13 +2333,7 @@ export default function CampaignsView({ customer, metaData, onCustomerUpdated, o
                       <div className="flex items-center justify-between">
                         <span className="text-slate-400">Action Button</span>
                         <span className="font-semibold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded text-[11px]">
-                          {callToAction === 'SEND_WHATSAPP_MESSAGE'
-                            ? 'Send WhatsApp Message'
-                            : callToAction === 'ORDER_NOW'
-                            ? 'Order Now'
-                            : callToAction === 'SHOP_NOW'
-                            ? 'Shop Now'
-                            : 'Learn More'}
+                          {CTA_LABELS[shownCta] || 'Learn more'}
                         </span>
                       </div>
                     </div>
@@ -2211,20 +2455,14 @@ export default function CampaignsView({ customer, metaData, onCustomerUpdated, o
                       <div className="p-3 bg-slate-50 border-t border-slate-100 flex items-center justify-between gap-2">
                         <div className="min-w-0 flex-1">
                           <div className="text-[10px] font-semibold text-slate-400 uppercase truncate font-mono">
-                            {destinationType === 'whatsapp' ? 'wa.me' : destinationType === 'funnel' ? 'base8.store' : 'website'}
+                            {isChatAd ? 'WhatsApp' : destinationType === 'whatsapp' ? 'wa.me' : destinationType === 'funnel' ? 'base8.store' : destinationType === 'instagram' ? 'instagram.com' : 'website'}
                           </div>
                           <div className="text-xs font-bold text-slate-900 truncate">
                             {adHeadline || 'Your Ad Headline'}
                           </div>
                         </div>
                         <div className="shrink-0 px-3 py-1.5 rounded-lg bg-slate-950 text-white font-bold text-[11px] shadow-2xs">
-                          {callToAction === 'SEND_WHATSAPP_MESSAGE'
-                            ? 'WhatsApp'
-                            : callToAction === 'ORDER_NOW'
-                            ? 'Order Now'
-                            : callToAction === 'SHOP_NOW'
-                            ? 'Shop Now'
-                            : 'Learn More'}
+                          {CTA_LABELS[shownCta] || 'Learn more'}
                         </div>
                       </div>
                     </div>
@@ -2255,19 +2493,19 @@ export default function CampaignsView({ customer, metaData, onCustomerUpdated, o
               )}
 
               {/* LIVE AD PREVIEW TRIGGER */}
-              <button
+              {step > 1 && <button
                 type="button"
                 onClick={() => setShowAdPreviewModal(true)}
                 className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold transition-all shadow-xs cursor-pointer"
               >
                 <Eye className="w-3.5 h-3.5 text-[#84CC16]" />
                 <span>Preview Ad ({aspectRatio})</span>
-              </button>
+              </button>}
 
-              {step < 4 ? (
+              {step < 5 ? (
                 <button
                   type="button"
-                  disabled={(step === 1 && !name.trim()) || (step === 3 && budgetTooSmall)}
+                  disabled={(step === 1 && (!objective || (objective === 'leads' && !formOpen))) || (step === 2 && !name.trim()) || (step === 4 && budgetTooSmall)}
                   onClick={() => setStep(step + 1)}
                   className="inline-flex items-center gap-1.5 text-xs font-semibold px-5 py-2.5 rounded-full bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white transition-colors cursor-pointer shadow-xs"
                 >
@@ -2462,9 +2700,7 @@ export default function CampaignsView({ customer, metaData, onCustomerUpdated, o
                         </div>
                         <div className="text-[10px] font-bold text-blue-600 shrink-0 flex items-center gap-0.5">
                           <span>
-                            {callToAction === 'SEND_WHATSAPP_MESSAGE' ? 'Send Message' :
-                             callToAction === 'SHOP_NOW' ? 'Shop Now' :
-                             callToAction === 'ORDER_NOW' ? 'Order Now' : 'Learn More'}
+                            {CTA_LABELS[shownCta] || 'Learn more'}
                           </span>
                           <ArrowUpRight className="w-3 h-3" />
                         </div>
@@ -2547,7 +2783,7 @@ export default function CampaignsView({ customer, metaData, onCustomerUpdated, o
 
                         {/* Swipe CTA Button */}
                         <div className="w-full py-2 px-3 rounded-xl bg-white text-slate-950 font-bold text-[11px] flex items-center justify-center gap-1 shadow-lg">
-                          <span>{callToAction === 'SEND_WHATSAPP_MESSAGE' ? 'Send WhatsApp Message' : 'Shop Now'}</span>
+                          <span>{CTA_LABELS[shownCta] || 'Learn more'}</span>
                           <ArrowUpRight className="w-3 h-3" />
                         </div>
                       </div>

@@ -258,6 +258,7 @@ export async function getMetaOverview(customer) {
       cpc: Number((Number(ci.cpc || 0) * fx.effectiveGhsPerUsd).toFixed(2)),
       cpm: Number((Number(ci.cpm || 0) * fx.effectiveGhsPerUsd).toFixed(2)),
       leads: extractActionCount(ci.actions, LEAD_ACTION_TYPES),
+      messages: extractActionCount(ci.actions, MESSAGE_ACTION_TYPES),
     };
   });
 
@@ -469,7 +470,133 @@ const MODE_SETTINGS = {
   traffic: { objective: 'OUTCOME_TRAFFIC', optimizationGoal: 'LANDING_PAGE_VIEWS' },
   leads: { objective: 'OUTCOME_LEADS', optimizationGoal: 'OFFSITE_CONVERSIONS', customEventType: 'LEAD' },
   sales: { objective: 'OUTCOME_SALES', optimizationGoal: 'OFFSITE_CONVERSIONS', customEventType: 'PURCHASE' },
+  // Click-to-WhatsApp: the ad opens a WhatsApp chat with the seller and Meta finds people who message
+  whatsapp: { objective: 'OUTCOME_ENGAGEMENT', optimizationGoal: 'CONVERSATIONS', destinationType: 'WHATSAPP' },
 };
+
+const MESSAGE_ACTION_TYPES = ['onsite_conversion.messaging_conversation_started_7d'];
+
+/** The Page id from what the seller typed: an id, a username or a facebook.com link. */
+export function normalizePageRef(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return '';
+  if (/^\d+$/.test(s)) return s;
+  try {
+    const u = new URL(s.startsWith('http') ? s : `https://${s}`);
+    if (/facebook\.com$|fb\.com$/i.test(u.hostname.replace(/^www\.|^m\.|^web\./i, ''))) {
+      const id = u.searchParams.get('id');
+      if (id && /^\d+$/.test(id)) return id;
+      const parts = u.pathname.split('/').filter(Boolean);
+      const last = parts[parts.length - 1] || '';
+      const m = last.match(/-(\d{8,})$/); // facebook.com/My-Shop-1029384756
+      return m ? m[1] : last;
+    }
+  } catch {
+    // not a link: treat it as a username
+  }
+  return s.replace(/^@/, '');
+}
+
+/**
+ * Can this seller run WhatsApp ads? Needs their own Facebook Page, shared with Base 8, with a
+ * WhatsApp number linked to it. Returns what is missing in plain words.
+ */
+export async function checkWhatsappAdsReady(customer) {
+  const token = getMetaTokenForCustomer(customer);
+  const actId = getActIdForCustomer(customer);
+  const pageRef = normalizePageRef(customer?.brandedPageId);
+  const base = { checkedAt: new Date().toISOString(), pageId: '', pageName: '', whatsappNumber: '', steps: { page: false, access: false, whatsapp: false } };
+  if (!token || !actId) {
+    return { ...base, ready: false, reason: 'Meta is not connected on Base 8 yet. Contact support.' };
+  }
+  if (!pageRef) {
+    return { ...base, ready: false, reason: 'Add your Facebook Page link first.' };
+  }
+  try {
+    const getPage = async (fields) => {
+      const r = await fetch(`${GRAPH_BASE}/${encodeURIComponent(pageRef)}?fields=${fields}&access_token=${encodeURIComponent(token)}`, {
+        signal: AbortSignal.timeout(8000),
+      });
+      const j = await r.json().catch(() => ({}));
+      return r.ok && !j.error && j.id ? j : { error: j?.error || { message: `HTTP ${r.status}` } };
+    };
+    let page = await getPage('id,name,whatsapp_number,has_whatsapp_number,has_whatsapp_business_number');
+    // Some tokens may not read the WhatsApp fields: still identify the Page, and say we could not confirm WhatsApp
+    let whatsappUnknown = false;
+    if (page.error) {
+      const plain = await getPage('id,name');
+      if (!plain.error) {
+        page = plain;
+        whatsappUnknown = true;
+      }
+    }
+    if (page.error || !page.id) {
+      return {
+        ...base,
+        ready: false,
+        reason: 'Base 8 cannot see this Page yet. Check the link, then add Base 8 as a partner on the Page (steps 1 and 2).',
+        metaError: page?.error?.message || '',
+      };
+    }
+    const out = { ...base, pageId: String(page.id), pageName: String(page.name || ''), steps: { page: true, access: false, whatsapp: false } };
+
+    // Shared with Base 8 for ads? The Page shows up in the ad account's promotable Pages.
+    const pr = await fetch(`${GRAPH_BASE}/${actId}/promote_pages?fields=id&limit=200&access_token=${encodeURIComponent(token)}`, {
+      signal: AbortSignal.timeout(8000),
+    });
+    const prJson = await pr.json().catch(() => ({}));
+    out.steps.access = Array.isArray(prJson?.data) && prJson.data.some((p) => String(p.id) === out.pageId);
+
+    const number = String(page.whatsapp_number || '').replace(/[^\d]/g, '');
+    out.whatsappNumber = number;
+    out.steps.whatsapp = whatsappUnknown
+      ? null
+      : Boolean(number) || Boolean(page.has_whatsapp_number) || Boolean(page.has_whatsapp_business_number);
+
+    if (out.steps.access && whatsappUnknown) {
+      out.ready = true;
+      out.unconfirmed = true;
+      out.reason = 'Meta did not tell us whether a WhatsApp number is linked. If it is not, the ad runs as a WhatsApp link ad instead, so your money is never wasted.';
+    } else if (!out.steps.access) {
+      out.ready = false;
+      out.reason = `Base 8 can see "${out.pageName}" but cannot run ads with it yet. Give Base 8 "Create ads" access to the Page (step 2).`;
+    } else if (!out.steps.whatsapp) {
+      out.ready = false;
+      out.reason = `"${out.pageName}" has no WhatsApp number linked. Link your WhatsApp Business number to the Page (step 3).`;
+    } else {
+      out.ready = true;
+      out.reason = '';
+    }
+    return out;
+  } catch (err) {
+    return { ...base, ready: false, reason: 'Could not reach Meta. Try again in a minute.', metaError: err.message };
+  }
+}
+
+/** The button on link ads. "WhatsApp" on a link ad becomes "Contact us": Meta only allows the
+ *  real "Send WhatsApp message" button on chat ads. */
+function linkCtaType(campaign) {
+  const cta = String(campaign.callToAction || '');
+  if (['ORDER_NOW', 'SHOP_NOW', 'LEARN_MORE', 'CONTACT_US', 'SIGN_UP', 'GET_QUOTE'].includes(cta)) return cta;
+  if (cta === 'SEND_WHATSAPP_MESSAGE') return campaign.destinationType === 'whatsapp' ? 'CONTACT_US' : 'ORDER_NOW';
+  return 'LEARN_MORE';
+}
+
+/** The message typed for the buyer when the chat opens (Meta's page_welcome_message). */
+function whatsappWelcomeMessage(text) {
+  const content = String(text || '').trim().slice(0, 300);
+  if (!content) return null;
+  return {
+    type: 'VISUAL_EDITOR',
+    version: 2,
+    landing_screen_type: 'welcome_message',
+    media_type: 'text',
+    text_format: {
+      customer_action_type: 'autofill_message',
+      message: { autofill_message: { content }, text: 'Hi! How can we help you?' },
+    },
+  };
+}
 
 async function graphPost(path, token, body) {
   const res = await fetch(`${GRAPH_BASE}/${path}?access_token=${encodeURIComponent(token)}`, {
@@ -588,12 +715,25 @@ export async function pushCampaignToMeta(customer, campaign) {
     }
 
     const resolvedTargeting = resolveMetaTargeting(campaign);
-    const buildTargeting = (useAdvantage) => {
+    // WhatsApp chat ads run from the seller's own Page (the one linked to their WhatsApp number)
+    // Prefer the numeric id Meta gave back in "Check my Page": Meta wants ids, not usernames
+    const sellerPageId = customer?.whatsappAds?.pageId || normalizePageRef(customer?.brandedPageId);
+    const wantsWhatsappAd = campaign.adType === 'whatsapp_chat';
+    const whatsappAdNotices = [];
+    if (wantsWhatsappAd && !sellerPageId) {
+      whatsappAdNotices.push('No Facebook Page with WhatsApp is connected, so this runs as a WhatsApp link ad.');
+    }
+    const canTryWhatsappAd = wantsWhatsappAd && Boolean(sellerPageId);
+    // Links Meta cannot measure page views on (wa.me, Instagram) optimise for link clicks instead
+    const linkOnlyDestination = ['whatsapp', 'instagram'].includes(String(campaign.destinationType || ''));
+
+    const buildTargeting = (useAdvantage, mode) => {
       const t = {
         geo_locations: resolvedTargeting.geoLocations,
         age_min: ageMin,
         age_max: ageMax,
-        publisher_platforms: publisherPlatforms,
+        // Chat ads show on Facebook and Instagram; WhatsApp Status chat ads need a separate WhatsApp identity
+        publisher_platforms: mode === 'whatsapp' ? publisherPlatforms.filter((p) => p !== 'whatsapp').concat(publisherPlatforms.every((p) => p === 'whatsapp') ? ['facebook', 'instagram'] : []) : publisherPlatforms,
         targeting_automation: { advantage_audience: useAdvantage ? 1 : 0 },
       };
       if (useAdvantage) {
@@ -603,20 +743,24 @@ export async function pushCampaignToMeta(customer, campaign) {
         t.age_max = 65;
       }
       if (resolvedTargeting.genders) t.genders = resolvedTargeting.genders;
-      if (whatsappPositions.length > 0) t.whatsapp_positions = whatsappPositions;
+      if (whatsappPositions.length > 0 && mode !== 'whatsapp') t.whatsapp_positions = whatsappPositions;
       if (campaign.retargetAudienceId) t.custom_audiences = [{ id: campaign.retargetAudienceId }];
       return t;
     };
 
     const requestedMode = MODE_SETTINGS[campaign.optimization?.mode] ? campaign.optimization.mode : 'traffic';
     const pixelId = campaign.optimization?.pixelId || resolvePixelId(customer);
-    const modesToTry = requestedMode === 'traffic' ? ['traffic'] : [requestedMode, 'traffic'];
+    const modesToTry = canTryWhatsappAd
+      ? ['whatsapp', 'traffic']
+      : requestedMode === 'traffic' || requestedMode === 'whatsapp'
+        ? ['traffic']
+        : [requestedMode, 'traffic'];
 
     let metaCampaignId = null;
     let metaAdSetId = null;
     let usedMode = null;
     let usedAdvantage = false;
-    const notices = [];
+    const notices = [...whatsappAdNotices];
 
     for (const mode of modesToTry) {
       const settings = MODE_SETTINGS[mode];
@@ -641,12 +785,15 @@ export async function pushCampaignToMeta(customer, campaign) {
         optimization_goal: settings.optimizationGoal,
         bid_strategy: 'LOWEST_COST_WITHOUT_CAP',
         status: 'ACTIVE',
-        destination_type: 'WEBSITE',
+        destination_type: settings.destinationType || 'WEBSITE',
       };
       if (settings.customEventType) {
         baseAdSet.promoted_object = { pixel_id: pixelId, custom_event_type: settings.customEventType };
       }
-      if (mode === 'traffic' && publisherPlatforms.includes('whatsapp')) {
+      if (mode === 'whatsapp') {
+        baseAdSet.promoted_object = { page_id: sellerPageId };
+      }
+      if (mode === 'traffic' && (publisherPlatforms.includes('whatsapp') || linkOnlyDestination)) {
         baseAdSet.optimization_goal = 'LINK_CLICKS';
       }
 
@@ -663,7 +810,7 @@ export async function pushCampaignToMeta(customer, campaign) {
         adSet = await graphPost(`${actId}/adsets`, token, {
           ...baseAdSet,
           optimization_goal: attempt.goal,
-          targeting: buildTargeting(attempt.advantage),
+          targeting: buildTargeting(attempt.advantage, mode),
         });
         if (adSet.ok) {
           usedAdvantage = attempt.advantage;
@@ -682,7 +829,11 @@ export async function pushCampaignToMeta(customer, campaign) {
 
       // Conversion ad set refused: remove the empty campaign and fall back to the next mode
       await fetch(`${GRAPH_BASE}/${camp.json.id}?access_token=${encodeURIComponent(token)}`, { method: 'DELETE' }).catch(() => {});
-      notices.push(`Meta did not accept ${mode} optimisation (${adSet?.json?.error?.message || 'unknown error'}), so this campaign runs as traffic.`);
+      notices.push(
+        mode === 'whatsapp'
+          ? `Meta did not accept a WhatsApp chat ad for your Page (${adSet?.json?.error?.message || 'unknown error'}), so it runs as a WhatsApp link ad. Check the WhatsApp setup in Settings.`
+          : `Meta did not accept ${mode} optimisation (${adSet?.json?.error?.message || 'unknown error'}), so this campaign runs as traffic.`
+      );
     }
 
     if (!metaCampaignId) {
@@ -693,7 +844,9 @@ export async function pushCampaignToMeta(customer, campaign) {
     const metaAdIds = [];
     const metaCreativeIds = [];
     try {
-      let pageId = (customer?.useBrandedPage && customer?.brandedPageId) || process.env.META_PAGE_ID || '';
+      let pageId = usedMode === 'whatsapp'
+        ? sellerPageId
+        : (customer?.useBrandedPage && sellerPageId) || process.env.META_PAGE_ID || '';
       if (!pageId) {
         const pagesRes = await fetch(`${GRAPH_BASE}/${actId}/promote_pages?fields=id,name&access_token=${encodeURIComponent(token)}`);
         const pagesJson = await pagesRes.json().catch(() => ({}));
@@ -741,11 +894,7 @@ export async function pushCampaignToMeta(customer, campaign) {
             message: variant.adPrimaryText || campaign.adPrimaryText || campaign.name,
             name: variant.adHeadline || campaign.adHeadline || 'Pay on Delivery • Same-Day Campus Drop',
             call_to_action: {
-              type: campaign.callToAction === 'ORDER_NOW' || campaign.callToAction === 'SEND_WHATSAPP_MESSAGE'
-                ? 'ORDER_NOW'
-                : campaign.callToAction === 'SHOP_NOW'
-                  ? 'SHOP_NOW'
-                  : 'LEARN_MORE',
+              type: linkCtaType(campaign),
               value: { link: destLink },
             },
           };
@@ -755,11 +904,34 @@ export async function pushCampaignToMeta(customer, campaign) {
             linkData.picture = mediaUrl;
           }
 
-          const creative = await graphPost(`${actId}/adcreatives`, token, {
-            name: `${campaign.name} - Creative${label}`,
-            object_story_spec: { page_id: pageId, link_data: linkData },
-          });
-          if (!creative.ok) {
+          // Chat ads: the button opens WhatsApp with the buyer's first message already typed
+          const tries = [];
+          if (usedMode === 'whatsapp') {
+            const chatData = {
+              ...linkData,
+              link: 'https://api.whatsapp.com/send',
+              call_to_action: { type: 'WHATSAPP_MESSAGE', value: { app_destination: 'WHATSAPP' } },
+            };
+            const welcome = whatsappWelcomeMessage(campaign.whatsappMessage);
+            if (welcome) {
+              tries.push({ ...chatData, page_welcome_message: welcome });
+              tries.push({ ...chatData, page_welcome_message: JSON.stringify(welcome) });
+            }
+            tries.push(chatData); // without the typed message if Meta refuses it
+          } else {
+            tries.push(linkData);
+          }
+
+          let creative = null;
+          for (const data of tries) {
+            creative = await graphPost(`${actId}/adcreatives`, token, {
+              name: `${campaign.name} - Creative${label}`,
+              object_story_spec: { page_id: pageId, link_data: data },
+            });
+            if (creative.ok) break;
+            console.warn('[Meta Creative Attempt]:', creative.json?.error?.user_msg || creative.json?.error?.message || creative.status);
+          }
+          if (!creative?.ok) {
             console.warn('[Meta Creative Warning]:', creative.json?.error?.user_msg || creative.json?.error?.message || creative.status);
             continue;
           }
@@ -782,7 +954,12 @@ export async function pushCampaignToMeta(customer, campaign) {
       console.warn('[Meta Creative/Ad Notice]:', e.message);
     }
 
-    const modeLabel = { traffic: 'landing page views', leads: 'orders placed', sales: 'delivered sales' }[usedMode];
+    const modeLabel = {
+      traffic: linkOnlyDestination ? 'link clicks' : 'landing page views',
+      leads: 'orders placed',
+      sales: 'delivered sales',
+      whatsapp: 'WhatsApp chats started',
+    }[usedMode];
     return {
       synced: true,
       status: 'SYNCED_WITH_META',
@@ -857,6 +1034,7 @@ export async function getCampaignInsightsByIds(customer, campaignIds = []) {
           cpc: Number((Number(ci.cpc || 0) * fx.effectiveGhsPerUsd).toFixed(2)),
           cpm: Number((Number(ci.cpm || 0) * fx.effectiveGhsPerUsd).toFixed(2)),
           leads: extractActionCount(ci.actions, LEAD_ACTION_TYPES),
+          messages: extractActionCount(ci.actions, MESSAGE_ACTION_TYPES),
         };
       } catch (err) {
         console.warn('[Meta Insights By Id Notice]:', id, err.message);

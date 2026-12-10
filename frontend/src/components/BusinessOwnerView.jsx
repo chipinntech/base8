@@ -456,7 +456,11 @@ export default function BusinessOwnerView({
 
           <button
             type="button"
-            onClick={() => setShowNewCampaign(true)}
+            onClick={() => {
+              // One campaign builder for everyone: it starts by asking what the ad is for
+              sessionStorage.setItem('base8_open_campaign_builder', '1');
+              onNavigate('campaigns');
+            }}
             className="inline-flex items-center justify-center gap-1.5 text-xs font-semibold px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 border border-slate-200 text-slate-800 transition-colors cursor-pointer"
           >
             <Plus className="w-3.5 h-3.5" /> New Campaign

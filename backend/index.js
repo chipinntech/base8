@@ -20,6 +20,7 @@ import {
   setMetaObjectStatus,
   getBudgetRules,
   fitCampaignDuration,
+  checkWhatsappAdsReady,
 } from './metaClient.js';
 import {
   hashPassword,
@@ -1042,6 +1043,10 @@ app.patch('/api/customers/:id', async (req, res) => {
     ...(body.useCustomMeta !== undefined ? { useCustomMeta: Boolean(body.useCustomMeta) } : {}),
     ...(body.brandedPageName !== undefined ? { brandedPageName: String(body.brandedPageName).trim() } : {}),
     ...(body.brandedPageId !== undefined ? { brandedPageId: String(body.brandedPageId).trim() } : {}),
+    // A different Page needs a new WhatsApp check
+    ...(body.brandedPageId !== undefined && String(body.brandedPageId).trim() !== String(current.brandedPageId || '').trim()
+      ? { whatsappAds: null }
+      : {}),
     ...(body.brandedInstagram !== undefined ? { brandedInstagram: String(body.brandedInstagram).trim() } : {}),
     ...(body.useBrandedPage !== undefined ? { useBrandedPage: Boolean(body.useBrandedPage) } : {}),
     ...(body.metaAccessToken !== undefined && body.metaAccessToken !== ''
@@ -1563,9 +1568,16 @@ app.post('/api/customers/:id/campaigns', async (req, res) => {
     productCostGhs,
     deliveryCostGhs,
     productId,
+    adType,
+    whatsappMessage,
   } = req.body || {};
   if (!name || !String(name).trim()) {
     return res.status(400).json({ error: 'Campaign name is required.' });
+  }
+  // A WhatsApp chat ad opens a chat with the seller instead of a web page
+  const isWhatsappChat = adType === 'whatsapp_chat';
+  if (isWhatsappChat && String(destinationType || '') !== 'whatsapp') {
+    return res.status(400).json({ error: 'WhatsApp chat ads must send people to WhatsApp.' });
   }
   // Store ads can open straight on the product they show
   const adProductId = String(productId || '').trim();
@@ -1647,6 +1659,8 @@ app.post('/api/customers/:id/campaigns', async (req, res) => {
       interests: String(interests || 'Campus students, fashion, deals'),
     },
     goal: String(goal || 'WhatsApp Orders'),
+    adType: isWhatsappChat ? 'whatsapp_chat' : 'link',
+    whatsappMessage: isWhatsappChat ? String(whatsappMessage || '').trim().slice(0, 300) : undefined,
     creatives: extraVariants.length > 0
       ? [
         { mediaUrl: String(mediaUrl || '').trim(), adHeadline: String(adHeadline || '').trim(), adPrimaryText: String(adPrimaryText || '').trim() },
@@ -1690,10 +1704,12 @@ app.post('/api/customers/:id/campaigns', async (req, res) => {
   // Conversion modes need a pixel that carries only this store's events.
   const orderStats = computeOrderStats(db.customers[idx]);
   const dedicatedPixel = hasDedicatedPixel(db.customers[idx]);
-  const optimization = chooseOptimizationMode(orderStats, {
-    pixelReady: dedicatedPixel,
-    whatsappOnly: newCampaign.channel.includes('WhatsApp Status Only'),
-  });
+  const optimization = isWhatsappChat
+    ? { mode: 'whatsapp', reason: 'WhatsApp chat ad: Meta shows it to people likely to message you, and the button opens a chat with you.' }
+    : chooseOptimizationMode(orderStats, {
+      pixelReady: dedicatedPixel,
+      whatsappOnly: newCampaign.channel.includes('WhatsApp Status Only'),
+    });
   newCampaign.optimization = { ...optimization, pixelId: resolvePixelId(db.customers[idx]) };
 
   // Retargeting: show this campaign only to people who visited the store in the last 14 days
@@ -1989,6 +2005,25 @@ app.get('/api/meta/budget-rules', async (_req, res) => {
   }
 });
 
+// WhatsApp chat ads: save the seller's Page link and check it is shared with Base 8 and has WhatsApp
+app.post('/api/customers/:id/meta/whatsapp-check', async (req, res) => {
+  const db = readDb();
+  const customer = await ownedStoreOr403(req, res, db, 'set up WhatsApp ads');
+  if (!customer) return;
+  const pageLink = req.body?.pageLink;
+  if (pageLink !== undefined) {
+    const clean = String(pageLink || '').trim().slice(0, 300);
+    if (!clean) return res.status(400).json({ error: 'Paste your Facebook Page link.' });
+    customer.brandedPageId = clean;
+    customer.useBrandedPage = true;
+  }
+  const result = await checkWhatsappAdsReady(customer);
+  customer.whatsappAds = result;
+  if (result.pageName && !customer.brandedPageName) customer.brandedPageName = result.pageName;
+  await saveDb(db);
+  res.json({ whatsappAds: result, customer: sanitizeCustomer(customer) });
+});
+
 app.get('/api/meta/partner-info', (_req, res) => {
   res.json({
     businessManagerId: process.env.META_BUSINESS_ID || '2297424280829555',
@@ -1999,7 +2034,7 @@ app.get('/api/meta/partner-info', (_req, res) => {
 
 // Lifetime Meta stats only ever grow. Keep the last known numbers on each campaign so they survive
 // pausing, Meta API hiccups (empty or missing insights) and server restarts.
-const STAT_FIELDS = ['spend', 'impressions', 'reach', 'clicks', 'linkClicks', 'landingPageViews', 'ctr', 'cpc', 'cpm', 'leads'];
+const STAT_FIELDS = ['spend', 'impressions', 'reach', 'clicks', 'linkClicks', 'landingPageViews', 'ctr', 'cpc', 'cpm', 'leads', 'messages'];
 
 function rememberCampaignStats(customer, liveById) {
   let changed = false;

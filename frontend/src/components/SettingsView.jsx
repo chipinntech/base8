@@ -34,6 +34,7 @@ import {
   Zap,
 } from 'lucide-react';
 import { apiFetch, formatGhs } from '../api';
+import WhatsAppAdsSetup from './WhatsAppAdsSetup';
 
 export default function SettingsView({ customer, onCustomerUpdated }) {
   const [activeSubTab, setActiveSubTab] = useState('profile'); // 'profile' | 'meta-partner'
@@ -384,6 +385,8 @@ export default function SettingsView({ customer, onCustomerUpdated }) {
       {/* ========================================================================= */}
       {activeSubTab === 'meta-partner' && (
         <div className="space-y-5">
+          <WhatsAppAdsSetup customer={customer} onCustomerUpdated={onCustomerUpdated} />
+
           {/* Educational Hero Banner */}
           <div className="relative overflow-hidden bg-gradient-to-r from-slate-950 via-slate-900 to-indigo-950 text-white rounded-3xl p-6 sm:p-7 shadow-md space-y-3">
             <div className="flex items-center gap-2">
