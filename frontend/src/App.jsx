@@ -384,9 +384,18 @@ function MainApp() {
                   type="button"
                   onClick={() => setShowVerificationModal(true)}
                   className="text-[10px] text-[#84CC16] hover:text-[#a3e635] font-bold uppercase tracking-wider flex items-center gap-1 cursor-pointer transition-colors"
-                  title="Verified Store (Phone & Ghana Card)"
+                  title="Phone and Ghana Card checked by Base 8"
                 >
                   <span className="w-1.5 h-1.5 rounded-full bg-[#84CC16]" /> Verified Merchant
+                </button>
+              ) : activeCustomer?.verificationStatus === 'pending' ? (
+                <button
+                  type="button"
+                  onClick={() => setShowVerificationModal(true)}
+                  className="text-[10px] text-slate-300 hover:text-white font-bold uppercase tracking-wider flex items-center gap-1 cursor-pointer transition-colors"
+                  title="Your Ghana Card is being checked"
+                >
+                  <span className="w-1.5 h-1.5 rounded-full bg-slate-300" /> Under review
                 </button>
               ) : (
                 <button

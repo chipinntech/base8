@@ -36,7 +36,9 @@ export default function VerificationModal({ customer, isOpen, onClose, onVerifie
   const [devCode, setDevCode] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
   const [successNotice, setSuccessNotice] = useState('');
-  const [isFullyVerified, setIsFullyVerified] = useState(customer?.verificationStatus === 'verified');
+  // 'verified' and 'pending' show a result screen; anything else shows the steps
+  const [status, setStatus] = useState(customer?.verificationStatus || 'unverified');
+  const isFullyVerified = status === 'verified' || status === 'pending';
 
   if (!isOpen) return null;
 
@@ -113,8 +115,8 @@ export default function VerificationModal({ customer, isOpen, onClose, onVerifie
 
     // Basic format check for Ghana Card GHA-XXXXXXXXX-X
     const cleanCard = ghanaCard.trim().toUpperCase();
-    if (!cleanCard.startsWith('GHA-')) {
-      setErrorMsg('Ghana Card number should start with GHA- (e.g. GHA-712345678-9).');
+    if (!/^GHA-\d{9}-\d$/.test(cleanCard.replace(/\s+/g, ''))) {
+      setErrorMsg('Enter the Ghana Card number as it is printed, e.g. GHA-712345678-9.');
       return;
     }
 
@@ -135,7 +137,7 @@ export default function VerificationModal({ customer, isOpen, onClose, onVerifie
       if (res.customer) {
         onVerified(res.customer);
       }
-      setIsFullyVerified(true);
+      setStatus(res.customer?.verificationStatus || 'pending');
     } catch (err) {
       setErrorMsg(err.message || 'Failed to submit verification details.');
     } finally {
@@ -157,7 +159,7 @@ export default function VerificationModal({ customer, isOpen, onClose, onVerifie
                 Store Verification (Optional)
               </h3>
               <p className="text-[11px] text-slate-500">
-                Verify via Mobile Phone OR Ghana Card (Either qualifies)
+                Confirm your phone, then send your Ghana Card for a check
               </p>
             </div>
           </div>
@@ -173,32 +175,42 @@ export default function VerificationModal({ customer, isOpen, onClose, onVerifie
         {/* Fully Verified State */}
         {isFullyVerified ? (
           <div className="p-6 text-center space-y-4">
-            <div className="w-16 h-16 rounded-full bg-emerald-50 text-emerald-600 flex items-center justify-center mx-auto shadow-xs border border-emerald-200">
-              <CheckCircle2 className="w-9 h-9" />
-            </div>
+            {status === 'verified' ? (
+              <div className="w-16 h-16 rounded-full bg-emerald-50 text-emerald-600 flex items-center justify-center mx-auto shadow-xs border border-emerald-200">
+                <CheckCircle2 className="w-9 h-9" />
+              </div>
+            ) : (
+              <div className="w-16 h-16 rounded-full bg-slate-100 text-slate-600 flex items-center justify-center mx-auto shadow-xs border border-slate-200">
+                <Clock className="w-9 h-9" />
+              </div>
+            )}
             <div className="space-y-1">
               <h4 className="text-base font-black text-slate-900">
-                Store Account Verified!
+                {status === 'verified' ? 'Your store is verified' : 'Sent for review'}
               </h4>
               <p className="text-xs text-slate-600 max-w-sm mx-auto leading-relaxed">
-                Your phone number and Ghana Card have been authenticated. Your advertising campaigns are now ready to launch.
+                {status === 'verified'
+                  ? 'Base 8 checked your phone and Ghana Card. The Verified badge now shows on your store.'
+                  : 'Base 8 checks Ghana Card details within one working day. You will get a text when it is done. Your ads keep running meanwhile.'}
               </p>
             </div>
 
             <div className="p-3 bg-slate-50 rounded-2xl border border-slate-200/90 text-left text-xs space-y-1.5 font-sans">
               <div className="flex items-center justify-between text-slate-700">
-                <span className="text-slate-500">Verified Phone</span>
+                <span className="text-slate-500">Confirmed phone</span>
                 <span className="font-mono font-bold text-slate-900">{customer?.verifiedPhone || phone}</span>
               </div>
               <div className="flex items-center justify-between text-slate-700">
-                <span className="text-slate-500">Ghana Card (ID)</span>
+                <span className="text-slate-500">Ghana Card</span>
                 <span className="font-mono font-bold text-slate-900">{customer?.ghanaCardNumber || ghanaCard}</span>
               </div>
               <div className="flex items-center justify-between text-slate-700">
-                <span className="text-slate-500">Ad Delivery Status</span>
-                <span className="font-bold text-emerald-700 bg-emerald-100 px-2 py-0.5 rounded-full text-[10px]">
-                  Approved &amp; Ready
-                </span>
+                <span className="text-slate-500">Status</span>
+                {status === 'verified' ? (
+                  <span className="font-bold text-emerald-700 bg-emerald-100 px-2 py-0.5 rounded-full text-[10px]">Verified</span>
+                ) : (
+                  <span className="font-bold text-slate-700 bg-slate-200 px-2 py-0.5 rounded-full text-[10px]">Under review</span>
+                )}
               </div>
             </div>
 
@@ -207,7 +219,7 @@ export default function VerificationModal({ customer, isOpen, onClose, onVerifie
               onClick={onClose}
               className="w-full py-2.5 px-4 rounded-xl bg-slate-950 hover:bg-slate-800 text-white font-bold text-xs shadow-xs cursor-pointer"
             >
-              Done &amp; Continue to Dashboard
+              Done
             </button>
           </div>
         ) : (
@@ -328,8 +340,14 @@ export default function VerificationModal({ customer, isOpen, onClose, onVerifie
             {step === 2 && (
               <form onSubmit={handleSubmitKyc} className="space-y-3.5">
                 <div className="text-xs text-slate-600 leading-relaxed">
-                  Provide your National Identity number and shop handle to verify your advertising privilege on our shared Meta Marketing manager.
+                  Base 8 checks the card details before your store gets the Verified badge, usually within one working day.
                 </div>
+
+                {status === 'rejected' && customer?.verificationNote && (
+                  <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-xs text-red-800">
+                    <strong>Last check failed:</strong> {customer.verificationNote}. Fix it and send again.
+                  </div>
+                )}
 
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">
@@ -412,7 +430,7 @@ export default function VerificationModal({ customer, isOpen, onClose, onVerifie
                     className="inline-flex items-center gap-1.5 text-xs font-bold px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white shadow-xs cursor-pointer"
                   >
                     <ShieldCheck className="w-4 h-4" />
-                    <span>{submittingKyc ? 'Activating...' : 'Complete Verification'}</span>
+                    <span>{submittingKyc ? 'Sending...' : 'Send for review'}</span>
                   </button>
                 </div>
               </form>

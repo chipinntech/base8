@@ -51,7 +51,18 @@ function writeLocalDb(data) {
   if (!fs.existsSync(DATA_DIR)) {
     fs.mkdirSync(DATA_DIR, { recursive: true });
   }
-  fs.writeFileSync(DB_PATH, JSON.stringify(data, null, 2), 'utf-8');
+  // Write a temp file and swap it in, so a crash mid-write never leaves half a database
+  const tmp = `${DB_PATH}.${process.pid}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(data, null, 2), 'utf-8');
+  fs.renameSync(tmp, DB_PATH);
+}
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+function isNotFound(error) {
+  const status = Number(error?.statusCode || error?.status || error?.originalError?.status || 0);
+  const msg = String(error?.message || '').toLowerCase();
+  return status === 404 || status === 400 && msg.includes('not found') || msg.includes('object not found') || msg === 'not found';
 }
 
 async function ensureBucket() {
@@ -91,13 +102,22 @@ function scheduleSupabaseSync() {
   isSyncing = true;
   activeSyncPromise = (async () => {
     try {
+      let failures = 0;
       while (needsSync) {
         needsSync = false;
+        // The upload always sends the newest state, so a save made during an upload is picked up next round
         const snapshot = JSON.stringify(memoryDb || readLocalDb(), null, 2);
         try {
           await uploadToSupabase(snapshot);
+          failures = 0;
         } catch (err) {
-          console.error('[Store] Supabase upload error:', err.message);
+          failures += 1;
+          console.error(`[Store] Supabase upload error (try ${failures}):`, err.message);
+          if (failures < 6) {
+            // Retry rather than drop: until it lands, a restart would lose these changes
+            needsSync = true;
+            await sleep(Math.min(30000, 1000 * 2 ** failures));
+          }
         }
       }
     } finally {
@@ -120,32 +140,35 @@ export async function initDb() {
     return memoryDb;
   }
 
-  try {
-    await ensureBucket();
-    const { data, error } = await supabaseAdmin.storage
-      .from(BUCKET_NAME)
-      .download(STATE_KEY);
-
+  await ensureBucket();
+  let lastError = null;
+  for (let attempt = 1; attempt <= 5; attempt += 1) {
+    const { data, error } = await supabaseAdmin.storage.from(BUCKET_NAME).download(STATE_KEY);
     if (!error && data) {
       const text = await data.text();
       const parsed = hydrateDefaults(JSON.parse(text));
       memoryDb = parsed;
       writeLocalDb(parsed);
-      console.log(
-        `[Store] Hydrated ${parsed.customers.length} stores from Supabase cloud storage.`
-      );
+      // Keep the copy we started from, so a bad deploy can be rolled back
+      supabaseAdmin.storage
+        .from(BUCKET_NAME)
+        .upload('db.backup.json', Buffer.from(text, 'utf-8'), { contentType: 'application/json', upsert: true })
+        .catch(() => {});
+      console.log(`[Store] Hydrated ${parsed.customers.length} stores from Supabase cloud storage.`);
       return memoryDb;
     }
-
-    // First-time seed: upload local baseline to Supabase Storage
-    const baselineJson = JSON.stringify(localBaseline, null, 2);
-    await uploadToSupabase(baselineJson);
-    console.log('[Store] Seeded Supabase cloud storage with initial db.json.');
-  } catch (err) {
-    console.warn('[Store] initDb cloud sync warning (using local fallback):', err.message);
+    if (isNotFound(error)) {
+      // Truly the first start: there is nothing in the cloud yet
+      await uploadToSupabase(JSON.stringify(localBaseline, null, 2));
+      console.log('[Store] Seeded Supabase cloud storage with initial db.json.');
+      return memoryDb;
+    }
+    lastError = error;
+    console.warn(`[Store] Could not load data from Supabase (try ${attempt}):`, error?.message);
+    await sleep(2000 * attempt);
   }
-
-  return memoryDb;
+  // Starting with an empty database here would overwrite every store in the cloud on the next save
+  throw new Error(`Could not load data from Supabase, refusing to start: ${lastError?.message || 'unknown error'}`);
 }
 
 export function readDb() {

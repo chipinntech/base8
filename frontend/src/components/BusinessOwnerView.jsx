@@ -439,7 +439,7 @@ export default function BusinessOwnerView({
               type="button"
               onClick={() => setShowVerificationModal(true)}
               className="inline-flex items-center gap-1.5 text-xs font-bold px-3 py-1.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 text-emerald-800 transition-colors cursor-pointer shadow-2xs"
-              title="Verified Store (Phone & Ghana Card)"
+              title="Phone and Ghana Card checked by Base 8"
             >
               <ShieldCheck className="w-4 h-4 text-emerald-600" />
               <span>Verified Merchant</span>
@@ -452,7 +452,7 @@ export default function BusinessOwnerView({
               title="Tap to verify phone and Ghana Card (Optional badge)"
             >
               <ShieldCheck className="w-4 h-4 text-slate-400" />
-              <span>Verify Store</span>
+              <span>{customer?.verificationStatus === 'pending' ? 'Under review' : 'Verify Store'}</span>
             </button>
           )}
         </div>

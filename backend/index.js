@@ -84,6 +84,11 @@ app.use('/api/customers/:id', async (req, res, next) => {
   }
 });
 
+// Lists are stored oldest first (new items are appended), and shown newest first
+function newestFirst(list) {
+  return [...list].sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+}
+
 function sanitizeCustomer(c) {
   // Leads are served on their own route (GET /api/customers/:id/leads) to keep this payload small
   const { metaAccessToken, leads: _leads, ...rest } = c;
@@ -651,16 +656,15 @@ app.post('/api/auth/login', async (req, res) => {
       writeDb(db);
     }
 
-    const customer =
-      db.customers.find((c) => c.userId === user.id || c.userEmail === normalized || c.contactName === user.name) ||
-      db.customers[0];
+    // Only this user's own store; never fall back to someone else's
+    const customer = db.customers.find((c) => c.userId === user.id || c.userEmail === normalized) || null;
 
     const token = createSignedToken(user.id, user.email);
 
     return res.json({
       token,
       user: { id: user.id, name: user.name, email: user.email },
-      customer: sanitizeCustomer(customer),
+      customer: customer ? sanitizeCustomer(customer) : null,
     });
   }
 
@@ -741,7 +745,7 @@ app.post('/api/auth/supabase-sync', async (req, res) => {
       campaigns: [],
       createdAt: new Date().toISOString(),
     };
-    db.customers.unshift(customer);
+    db.customers.push(customer);
   } else {
     customer.userId = user.id;
     customer.userEmail = normalized;
@@ -916,7 +920,7 @@ app.get('/api/customers', async (req, res) => {
       const matchId = effectiveUserId && (c.userId === effectiveUserId || c.id === `cust-${effectiveUserId}`);
       const matchEmail =
         effectiveEmail &&
-        (c.userEmail?.toLowerCase() === effectiveEmail || c.contactName?.toLowerCase() === effectiveEmail);
+        c.userEmail?.toLowerCase() === effectiveEmail;
       return matchId || matchEmail;
     });
 
@@ -969,12 +973,12 @@ app.get('/api/customers', async (req, res) => {
         createdAt: new Date().toISOString(),
       };
 
-      db.customers.unshift(initialStore);
+      db.customers.push(initialStore);
       writeDb(db);
       userCustomers = [initialStore];
     }
 
-    return res.json(userCustomers.map(sanitizeCustomer));
+    return res.json(newestFirst(userCustomers).map(sanitizeCustomer));
   }
 });
 
@@ -1030,7 +1034,7 @@ app.post('/api/customers', async (req, res) => {
     createdAt: new Date().toISOString(),
   };
 
-  db.customers.unshift(newCustomer);
+  db.customers.push(newCustomer);
   await saveDb(db);
   res.status(201).json(sanitizeCustomer(newCustomer));
 });
@@ -1085,6 +1089,8 @@ app.patch('/api/customers/:id', async (req, res) => {
         funnel: {
           ...current.funnel,
           ...body.funnel,
+          // Counted by the server as leads arrive: a page open since earlier must not wind it back
+          leadsCount: current.funnel?.leadsCount ?? 0,
           ordersList: mergeOrdersLists(current.funnel?.ordersList, body.funnel.ordersList),
           priceGhs:
             body.funnel.priceGhs !== undefined
@@ -1095,17 +1101,34 @@ app.patch('/api/customers/:id', async (req, res) => {
       : {}),
   };
 
-  db.customers[idx] = updated;
-  processNewlyDeliveredOrders(updated);
+  if (updated.phoneVerified && normalizeGhanaPhone(updated.whatsappNumber || '') !== updated.verifiedPhone) {
+    // A new number has not been confirmed. The ID check stays, since it is about the person, not the number.
+    updated.phoneVerified = false;
+  }
+
+  // Change the live store object rather than swapping in a copy: a request that is still waiting on Meta
+  // or a payment holds this object, and its changes would be lost with a copy
+  const liveFunnel = current.funnel;
+  Object.assign(current, updated);
+  if (liveFunnel && updated.funnel !== liveFunnel) {
+    Object.assign(liveFunnel, updated.funnel);
+    current.funnel = liveFunnel;
+  }
+  processNewlyDeliveredOrders(current);
   await saveDb(db);
-  res.json(sanitizeCustomer(updated));
+  res.json(sanitizeCustomer(current));
 });
+
+// Base 8 staff actions need ADMIN_SECRET (16+ characters) in the x-admin-key header
+function isAdminRequest(req) {
+  const secret = Buffer.from(String(process.env.ADMIN_SECRET || ''));
+  const given = Buffer.from(String(req.headers['x-admin-key'] || ''));
+  return secret.length >= 16 && given.length === secret.length && crypto.timingSafeEqual(given, secret);
+}
 
 app.post('/api/customers/:id/topup', async (req, res) => {
   // Manual credit is for Base 8 staff only: it needs the admin key, whatever the environment
-  const adminSecret = String(process.env.ADMIN_SECRET || '');
-  const adminKey = String(req.headers['x-admin-key'] || '');
-  if (adminSecret.length < 16 || adminKey !== adminSecret) {
+  if (!isAdminRequest(req)) {
     return res.status(403).json({ error: 'Top up with MoMo or card through Paystack.' });
   }
 
@@ -1533,9 +1556,10 @@ const handleVerifyOtp = async (req, res) => {
     return res.status(403).json({ error: 'Sign in as the store owner to verify a phone.' });
   }
   {
+    // A text code proves the seller holds this phone, nothing more: the Verified badge needs a reviewed Ghana Card
     db.customers[idx].phoneVerified = true;
     db.customers[idx].verifiedPhone = normalized;
-    db.customers[idx].verificationStatus = 'verified'; // Phone verification qualifies as verified
+    db.customers[idx].phoneVerifiedAt = new Date().toISOString();
     await saveDb(db);
   }
 
@@ -1572,22 +1596,93 @@ app.post('/api/verify/submit-kyc', async (req, res) => {
   }
 
   const customer = db.customers[idx];
-  customer.ghanaCardNumber = String(ghanaCardNumber).trim().toUpperCase();
-  customer.businessSocialHandle = String(businessSocialHandle || '').trim();
-  if (city) customer.city = String(city).trim();
-  if (shopAddress) customer.shopAddress = String(shopAddress).trim();
+  if (!customer.phoneVerified) {
+    return res.status(400).json({ error: 'Confirm your phone number first.' });
+  }
+  const card = String(ghanaCardNumber).trim().toUpperCase().replace(/\s+/g, '');
+  if (!/^GHA-\d{9}-\d$/.test(card)) {
+    return res.status(400).json({ error: 'Enter the Ghana Card number as it is printed, e.g. GHA-712345678-9.' });
+  }
+  if (customer.verificationStatus === 'verified' && customer.ghanaCardNumber === card) {
+    return res.json({ success: true, message: 'Your store is already verified.', customer: sanitizeCustomer(customer) });
+  }
+  customer.ghanaCardNumber = card;
+  customer.businessSocialHandle = String(businessSocialHandle || '').trim().slice(0, 80);
+  if (city) customer.city = String(city).trim().slice(0, 80);
+  if (shopAddress) customer.shopAddress = String(shopAddress).trim().slice(0, 160);
 
-  // Ghana Card submission immediately qualifies the merchant as verified
-  customer.verificationStatus = 'verified';
-  customer.verifiedAt = new Date().toISOString();
+  // Typing a card number proves nothing on its own: Base 8 staff check it before the badge shows
+  customer.verificationStatus = 'pending';
+  customer.kycSubmittedAt = new Date().toISOString();
+  customer.verificationNote = '';
+  delete customer.verifiedAt;
 
   await saveDb(db);
 
   res.json({
     success: true,
-    message: 'Business identity verified successfully.',
+    message: 'Sent for review. We usually check within one working day.',
     customer: sanitizeCustomer(customer),
   });
+});
+
+// Base 8 staff: stores waiting for an ID check
+app.get('/api/admin/verifications', (req, res) => {
+  if (!isAdminRequest(req)) return res.status(403).json({ error: 'Admin key required.' });
+  const db = readDb();
+  const status = String(req.query.status || 'pending');
+  res.json(
+    db.customers
+      .filter((c) => c.verificationStatus === status)
+      .map((c) => ({
+        id: c.id,
+        name: c.name,
+        userEmail: c.userEmail,
+        verifiedPhone: c.verifiedPhone,
+        ghanaCardNumber: c.ghanaCardNumber,
+        businessSocialHandle: c.businessSocialHandle,
+        city: c.city,
+        shopAddress: c.shopAddress,
+        kycSubmittedAt: c.kycSubmittedAt,
+      }))
+  );
+});
+
+// Base 8 staff: approve or reject a store's ID check
+app.post('/api/admin/customers/:id/verification', async (req, res) => {
+  if (!isAdminRequest(req)) return res.status(403).json({ error: 'Admin key required.' });
+  const db = readDb();
+  const customer = db.customers.find((c) => c.id === req.params.id);
+  if (!customer) return res.status(404).json({ error: 'Customer not found' });
+  const decision = String(req.body?.decision || '');
+  const note = String(req.body?.reason || '').trim().slice(0, 200);
+  if (decision === 'approve') {
+    if (!customer.phoneVerified || !customer.ghanaCardNumber) {
+      return res.status(400).json({ error: 'This store has not confirmed a phone and sent a Ghana Card.' });
+    }
+    customer.verificationStatus = 'verified';
+    customer.verifiedAt = new Date().toISOString();
+    customer.verificationNote = '';
+  } else if (decision === 'reject') {
+    if (!note) return res.status(400).json({ error: 'Give the seller a reason so they can fix it.' });
+    customer.verificationStatus = 'rejected';
+    customer.verificationNote = note;
+    delete customer.verifiedAt;
+  } else {
+    return res.status(400).json({ error: 'decision must be approve or reject.' });
+  }
+  customer.verificationReviewedAt = new Date().toISOString();
+  await saveDb(db);
+  const seller = normalizeGhanaPhone(customer.verifiedPhone || customer.whatsappNumber || '');
+  if (seller) {
+    sendGhanaSms(
+      seller,
+      decision === 'approve'
+        ? `Base8: ${customer.name} is now verified. The Verified badge shows on your dashboard.`
+        : `Base8: we could not verify ${customer.name}: ${note}. Open Verify Store in your dashboard to fix it.`
+    ).catch(() => {});
+  }
+  res.json({ ok: true, customer: sanitizeCustomer(customer) });
 });
 
 app.post('/api/customers/:id/campaigns', async (req, res) => {
@@ -2278,7 +2373,7 @@ app.get('/api/groups', async (req, res) => {
   if (!mine) return res.status(401).json({ error: 'Please sign in again.' });
   const { customerId } = req.query;
   const groups = (db.groups || []).filter((g) => mine.has(g.customerId) && (!customerId || g.customerId === customerId));
-  res.json(groups);
+  res.json(newestFirst(groups));
 });
 
 app.post('/api/groups', async (req, res) => {
@@ -2326,7 +2421,7 @@ app.post('/api/groups', async (req, res) => {
     createdAt: new Date().toISOString(),
   };
 
-  db.groups.unshift(newGroup);
+  db.groups.push(newGroup);
   writeDb(db);
   res.status(201).json(newGroup);
 });
@@ -4161,6 +4256,25 @@ app.get('/api/health/ping-supabase', async (_req, res) => {
 });
 
 await initDb();
+
+// Before December 2026 a text code or a typed card number gave the Verified badge with no check.
+// Those stores go back to waiting for review (if they sent a card) or to unverified.
+(() => {
+  const db = readDb();
+  let changed = 0;
+  for (const c of db.customers) {
+    if (c.verificationStatus === 'verified' && !c.verificationReviewedAt) {
+      c.verificationStatus = c.ghanaCardNumber && c.phoneVerified ? 'pending' : 'unverified';
+      if (c.verificationStatus === 'pending' && !c.kycSubmittedAt) c.kycSubmittedAt = c.verifiedAt || new Date().toISOString();
+      delete c.verifiedAt;
+      changed += 1;
+    }
+  }
+  if (changed) {
+    console.log(`[Verification] ${changed} unreviewed badge(s) moved back to review.`);
+    writeDb(db);
+  }
+})();
 
 // One-time idempotent adjustment for Elite Clothing's prior $0.87 Meta spend refunded during API block
 (() => {

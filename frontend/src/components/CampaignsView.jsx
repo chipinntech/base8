@@ -2390,7 +2390,7 @@ export default function CampaignsView({ customer, metaData, onCustomerUpdated, o
                   </div>
 
                   {/* Optional Store Verification Banner */}
-                  {customer?.verificationStatus !== 'verified' && (
+                  {!['verified', 'pending'].includes(customer?.verificationStatus) && (
                     <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 text-slate-900 flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-2xs">
                       <div className="flex items-start gap-3">
                         <div className="w-8 h-8 rounded-xl bg-slate-100 text-slate-700 flex items-center justify-center shrink-0 mt-0.5">
@@ -2401,7 +2401,7 @@ export default function CampaignsView({ customer, metaData, onCustomerUpdated, o
                             Merchant Verification (Optional)
                           </div>
                           <div className="text-[11px] text-slate-600 leading-relaxed mt-0.5">
-                            Verify your store identity with a Ghana Card anytime to display a trusted blue badge on your live storefront funnels.
+                            Confirm your phone and send your Ghana Card. Once Base 8 checks it, your store gets the Verified badge.
                           </div>
                         </div>
                       </div>
