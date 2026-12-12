@@ -32,6 +32,15 @@ import {
   isRateLimited,
   securityHeaders,
 } from './security.js';
+import {
+  TEMPLATES,
+  PAGE_LIMITS,
+  buildTemplate,
+  cleanPage,
+  cleanAssets,
+  aiEditPage,
+  aiConfigured,
+} from './pages.js';
 
 const app = express();
 const PORT = process.env.PORT || 3001;
@@ -91,7 +100,7 @@ function newestFirst(list) {
 
 function sanitizeCustomer(c) {
   // Leads are served on their own route (GET /api/customers/:id/leads) to keep this payload small
-  const { metaAccessToken, leads: _leads, ...rest } = c;
+  const { metaAccessToken, leads: _leads, landingPages: _pages, ...rest } = c;
   // Buyer IPs, browser ids and click ids stay on the server
   const funnel = rest.funnel && Array.isArray(rest.funnel.ordersList)
     ? { ...rest.funnel, ordersList: rest.funnel.ordersList.map((o) => {
@@ -2944,6 +2953,13 @@ app.post('/api/funnels/:slug/order', (req, res) => {
   );
 
   let sourceName = 'Direct Webpage';
+  const fromPage = req.body?.pageId
+    ? (db.customers[idx].landingPages || []).find((p) => p.id === String(req.body.pageId))
+    : null;
+  if (fromPage) {
+    fromPage.orders = Number(fromPage.orders || 0) + 1;
+    sourceName = `Page: ${fromPage.title}`.slice(0, 120);
+  }
   if (ref) {
     const gIdx = db.groups.findIndex((g) => g.slug === ref);
     if (gIdx !== -1) {
@@ -3254,6 +3270,167 @@ async function ownedStoreOr403(req, res, db, action) {
   }
   return customer;
 }
+
+// ============================================================================
+// LANDING PAGES (AI page builder). Pages live on the store, outside the funnel,
+// so a store settings save can never overwrite them.
+// ============================================================================
+function storeProducts(customer) {
+  return (customer.funnel?.products || []).filter((p) => p && p.id).map((p) => ({ ...p, id: String(p.id) }));
+}
+function pageSummary(page) {
+  const { history: _h, ...rest } = page;
+  return { ...rest, canUndo: Array.isArray(page.history) && page.history.length > 0 };
+}
+function findPage(customer, pageId) {
+  return (customer.landingPages || []).find((p) => p.id === pageId);
+}
+function pushHistory(page) {
+  page.history = [{ title: page.title, theme: page.theme, sections: page.sections }, ...(page.history || [])].slice(0, 10);
+}
+
+app.get('/api/page-templates', (_req, res) => {
+  res.json({ templates: TEMPLATES, ai: aiConfigured() });
+});
+
+app.get('/api/customers/:id/pages', (req, res) => {
+  const customer = readDb().customers.find((c) => c.id === req.params.id);
+  res.json({ pages: (customer.landingPages || []).map(pageSummary), templates: TEMPLATES, ai: aiConfigured() });
+});
+
+app.post('/api/customers/:id/pages', async (req, res) => {
+  const db = readDb();
+  const customer = db.customers.find((c) => c.id === req.params.id);
+  if (!Array.isArray(customer.landingPages)) customer.landingPages = [];
+  if (customer.landingPages.length >= PAGE_LIMITS.pagesPerStore) {
+    return res.status(400).json({ error: `You can have up to ${PAGE_LIMITS.pagesPerStore} pages. Delete one to make another.` });
+  }
+  const products = storeProducts(customer);
+  const product = products.find((p) => p.id === String(req.body?.productId || '')) || products[0];
+  const draft = buildTemplate(String(req.body?.template || 'style'), customer, product);
+  const page = cleanPage(draft, products);
+  // Page addresses must be unique within the store
+  while (customer.landingPages.some((p) => p.slug === page.slug)) page.slug = `${page.slug}-${Math.floor(Math.random() * 90 + 10)}`;
+  customer.landingPages.push(page);
+  await saveDb(db);
+  res.status(201).json({ page: pageSummary(page) });
+});
+
+app.patch('/api/customers/:id/pages/:pageId', async (req, res) => {
+  const db = readDb();
+  const customer = db.customers.find((c) => c.id === req.params.id);
+  const page = findPage(customer, req.params.pageId);
+  if (!page) return res.status(404).json({ error: 'Page not found' });
+  const body = req.body || {};
+  const next = cleanPage(
+    {
+      title: body.title ?? page.title,
+      template: page.template,
+      theme: body.theme ?? page.theme,
+      sections: body.sections ?? page.sections,
+      assets: body.assets ?? page.assets,
+    },
+    storeProducts(customer),
+    page
+  );
+  pushHistory(page);
+  Object.assign(page, next);
+  await saveDb(db);
+  res.json({ page: pageSummary(page) });
+});
+
+app.post('/api/customers/:id/pages/:pageId/undo', async (req, res) => {
+  const db = readDb();
+  const customer = db.customers.find((c) => c.id === req.params.id);
+  const page = findPage(customer, req.params.pageId);
+  if (!page) return res.status(404).json({ error: 'Page not found' });
+  const [last, ...rest] = page.history || [];
+  if (!last) return res.status(400).json({ error: 'Nothing to undo.' });
+  Object.assign(page, cleanPage({ ...last, assets: page.assets }, storeProducts(customer), page));
+  page.history = rest;
+  await saveDb(db);
+  res.json({ page: pageSummary(page) });
+});
+
+app.delete('/api/customers/:id/pages/:pageId', async (req, res) => {
+  const db = readDb();
+  const customer = db.customers.find((c) => c.id === req.params.id);
+  const before = (customer.landingPages || []).length;
+  customer.landingPages = (customer.landingPages || []).filter((p) => p.id !== req.params.pageId);
+  if (customer.landingPages.length === before) return res.status(404).json({ error: 'Page not found' });
+  await saveDb(db);
+  res.json({ ok: true });
+});
+
+// Add a photo to a page so the seller (or the AI) can place it
+app.post('/api/customers/:id/pages/:pageId/assets', async (req, res) => {
+  const db = readDb();
+  const customer = db.customers.find((c) => c.id === req.params.id);
+  const page = findPage(customer, req.params.pageId);
+  if (!page) return res.status(404).json({ error: 'Page not found' });
+  if ((page.assets || []).length >= PAGE_LIMITS.assetsPerPage) {
+    return res.status(400).json({ error: `A page can hold ${PAGE_LIMITS.assetsPerPage} photos. Remove one first.` });
+  }
+  const [asset] = cleanAssets([{ url: req.body?.url, label: req.body?.label }]);
+  if (!asset) return res.status(400).json({ error: 'Use a JPG, PNG or WebP photo under about 300 KB.' });
+  page.assets = [...(page.assets || []), asset];
+  await saveDb(db);
+  res.status(201).json({ asset, page: pageSummary(page) });
+});
+
+// The AI chat: the seller says what to change, Claude returns the whole updated page
+app.post('/api/customers/:id/pages/:pageId/ai', async (req, res) => {
+  if (!aiConfigured()) {
+    return res.status(503).json({ error: 'The AI page editor is not switched on yet. Base 8 needs to add its AI key on the server.' });
+  }
+  const instruction = String(req.body?.message || '').trim();
+  if (!instruction) return res.status(400).json({ error: 'Say what you want to change.' });
+  if (isRateLimited(`page-ai:${req.params.id}`, PAGE_LIMITS.aiEditsPerDay, 24 * 3600 * 1000)) {
+    return res.status(429).json({ error: `You've used today's ${PAGE_LIMITS.aiEditsPerDay} AI edits. You can still edit by hand, or try again tomorrow.` });
+  }
+  const db = readDb();
+  const customer = db.customers.find((c) => c.id === req.params.id);
+  const page = findPage(customer, req.params.pageId);
+  if (!page) return res.status(404).json({ error: 'Page not found' });
+  const products = storeProducts(customer);
+  try {
+    const result = await aiEditPage({ page, products, instruction, history: req.body?.history });
+    // Use the live copy: the page may have changed while the AI was working
+    const livePage = findPage(readDb().customers.find((c) => c.id === req.params.id), req.params.pageId);
+    if (!livePage) return res.status(404).json({ error: 'Page not found' });
+    const next = cleanPage({ ...result.page, template: livePage.template, assets: livePage.assets }, products, livePage);
+    pushHistory(livePage);
+    Object.assign(livePage, next);
+    await saveDb(readDb());
+    res.json({ reply: result.reply, page: pageSummary(livePage) });
+  } catch (err) {
+    res.status(502).json({ error: err.message });
+  }
+});
+
+// Public: a seller's landing page, with only what the page needs from the store
+app.get('/api/funnels/:slug/pages/:pageSlug', (req, res) => {
+  const db = readDb();
+  const customer = db.customers.find((c) => c.funnel?.slug === req.params.slug);
+  const page = customer && (customer.landingPages || []).find((p) => p.slug === req.params.pageSlug || p.id === req.params.pageSlug);
+  if (!page) return res.status(404).json({ error: 'Page not found' });
+  page.views = Number(page.views || 0) + 1;
+  writeDb(db);
+  const used = new Set();
+  for (const s of page.sections) {
+    if (s.productId) used.add(s.productId);
+    for (const r of [s.image, ...(s.items || []).map((i) => i.image)]) if (String(r || '').startsWith('product:')) used.add(r.slice(8));
+  }
+  const products = storeProducts(customer)
+    .filter((p) => used.has(p.id))
+    .map((p) => ({ id: p.id, name: p.name, price: Number(p.price ?? p.priceGhs ?? 0), image: p.image, sizes: p.sizes, description: p.description, inStock: p.inStock !== false }));
+  const { history: _h, views: _v, orders: _o, ...publicPage } = page;
+  res.json({
+    page: publicPage,
+    products,
+    store: { name: customer.funnel?.storeName || customer.name, slug: customer.funnel.slug, whatsappNumber: customer.whatsappNumber, logoUrl: customer.funnel?.logoUrl || '' },
+  });
+});
 
 app.get('/api/customers/:id/leads', async (req, res) => {
   const db = readDb();

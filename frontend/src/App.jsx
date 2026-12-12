@@ -22,6 +22,7 @@ import StorefrontView from './components/StorefrontView';
 import MetaSetupView from './components/MetaSetupView';
 import SettingsView from './components/SettingsView';
 import PublicFunnel from './components/PublicFunnel';
+import PublicLandingPage from './components/pages/PublicLandingPage';
 import PublicLeadForm from './components/PublicLeadForm';
 import LandingPage from './components/LandingPage';
 import LoginPage from './components/LoginPage';
@@ -38,6 +39,11 @@ function parseRoute() {
   const formMatch = pathname.match(/^\/form\/([^/]+)\/?$/);
   if (formMatch) {
     return { type: 'form', slug: formMatch[1] };
+  }
+
+  const pageMatch = pathname.match(/^\/p\/([^/]+)\/([^/]+)\/?$/);
+  if (pageMatch) {
+    return { type: 'page', slug: decodeURIComponent(pageMatch[1]), page: decodeURIComponent(pageMatch[2]) };
   }
 
   const funnelMatch = pathname.match(/^\/f\/([^/]+)$/);
@@ -200,6 +206,11 @@ function MainApp() {
   // 1. Live Public Storefront Funnel
   if (route.type === 'funnel') {
     return <PublicFunnel slug={route.slug} refCode={route.ref} />;
+  }
+
+  // 1a. Landing page made in the AI page builder
+  if (route.type === 'page') {
+    return <PublicLandingPage storeSlug={route.slug} pageSlug={route.page} />;
   }
 
   // 1b. Lead form link shared by a store

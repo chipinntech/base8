@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import PageBuilder from './pages/PageBuilder';
 import {
   ArrowRight,
   ArrowUpRight,
@@ -110,7 +111,7 @@ export default function StorefrontView({
   standaloneSection = false,
 }) {
   const [activeTab, setActiveTab] = useState(initialTab); // 'webpage' | 'products' | 'orders'
-  const [settingsSubTab, setSettingsSubTab] = useState('brand'); // 'brand' | 'hero' | 'delivery'
+  const [settingsSubTab, setSettingsSubTab] = useState('ai'); // 'ai' | 'brand' | 'hero' | 'delivery'
 
   useEffect(() => {
     setActiveTab(initialTab);
@@ -254,6 +255,28 @@ export default function StorefrontView({
   }, [customer?.id]);
 
   const brandGradient = `linear-gradient(135deg, ${primaryColor} 0%, ${secondaryColor} 100%)`;
+
+  // Webpage tabs: the AI page builder first, then the store's own settings
+  const STUDIO_TABS = [
+    { id: 'ai', label: 'AI pages' },
+    { id: 'brand', label: 'Brand & colours' },
+    { id: 'hero', label: 'Hero & value props' },
+    { id: 'delivery', label: 'Delivery & WhatsApp' },
+  ];
+  const renderStudioTabs = () =>
+    STUDIO_TABS.map((t) => (
+      <button
+        key={t.id}
+        type="button"
+        onClick={() => setSettingsSubTab(t.id)}
+        className={`shrink-0 px-3 py-1.5 text-xs font-bold rounded-lg transition-all cursor-pointer inline-flex items-center gap-1 ${
+          settingsSubTab === t.id ? 'bg-slate-900 text-white shadow-xs' : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/50'
+        }`}
+      >
+        {t.id === 'ai' && <Sparkles className="w-3 h-3" />}
+        {t.label}
+      </button>
+    ));
   const publicSlug = customer?.funnel?.slug || customer?.id || 'demo';
   const publicUrl = `/f/${publicSlug}`;
 
@@ -781,7 +804,17 @@ export default function StorefrontView({
       {/* ========================================================================= */}
       {/* TAB 1: WEBPAGE & STOREFRONT STUDIO */}
       {/* ========================================================================= */}
-      {activeTab === 'webpage' && (
+      {activeTab === 'webpage' && settingsSubTab === 'ai' && (
+        <div className="space-y-4">
+          <div className="flex items-center gap-1.5 overflow-x-auto bg-white rounded-xl border border-slate-200/90 px-3 py-2">
+            {renderStudioTabs()}
+            <span className="ml-auto shrink-0 pl-3 text-[11px] text-slate-500 hidden sm:block">Landing pages for your ads</span>
+          </div>
+          <PageBuilder customer={customer} />
+        </div>
+      )}
+
+      {activeTab === 'webpage' && settingsSubTab !== 'ai' && (
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
           {/* LEFT: Interactive Boutique Phone Simulator */}
           <div className="lg:col-span-5 flex flex-col items-center">
@@ -1409,41 +1442,7 @@ export default function StorefrontView({
           <div className="lg:col-span-7 bg-white rounded-xl border border-slate-200/90 shadow-xs overflow-hidden">
             {/* Studio Navigation Header */}
             <div className="flex items-center justify-between border-b border-slate-100 px-4 py-2.5 bg-slate-50/70">
-              <div className="flex items-center gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => setSettingsSubTab('brand')}
-                  className={`px-3 py-1.5 text-xs font-bold rounded-lg transition-all cursor-pointer ${
-                    settingsSubTab === 'brand'
-                      ? 'bg-slate-900 text-white shadow-xs'
-                      : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/50'
-                  }`}
-                >
-                  1. Brand &amp; Colors
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setSettingsSubTab('hero')}
-                  className={`px-3 py-1.5 text-xs font-bold rounded-lg transition-all cursor-pointer ${
-                    settingsSubTab === 'hero'
-                      ? 'bg-slate-900 text-white shadow-xs'
-                      : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/50'
-                  }`}
-                >
-                  2. Hero &amp; Value Props
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setSettingsSubTab('delivery')}
-                  className={`px-3 py-1.5 text-xs font-bold rounded-lg transition-all cursor-pointer ${
-                    settingsSubTab === 'delivery'
-                      ? 'bg-slate-900 text-white shadow-xs'
-                      : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/50'
-                  }`}
-                >
-                  3. Delivery &amp; WhatsApp
-                </button>
-              </div>
+              <div className="flex items-center gap-1.5 overflow-x-auto">{renderStudioTabs()}</div>
 
               <button
                 type="button"
