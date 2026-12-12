@@ -2216,7 +2216,11 @@ app.post('/api/customers/:id/meta/whatsapp-check', async (req, res) => {
 
 app.get('/api/meta/partner-info', (_req, res) => {
   res.json({
-    businessManagerId: process.env.META_BUSINESS_ID || '2297424280829555',
+    // The business portfolio ID (Business settings → Business info), not the ad account number.
+    // Base8 business portfolio ID; META_BUSINESS_ID overrides it
+    businessManagerId: /^\d{10,20}$/.test(String(process.env.META_BUSINESS_ID || '').trim())
+      ? String(process.env.META_BUSINESS_ID).trim()
+      : '1646204179752999',
     adAccountId: process.env.META_AD_ACCOUNT_ID || 'act_2297424280829555',
     businessName: 'Base8 marketing',
   });

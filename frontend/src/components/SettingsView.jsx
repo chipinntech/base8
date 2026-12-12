@@ -62,7 +62,7 @@ export default function SettingsView({ customer, onCustomerUpdated }) {
   const [brandedPageName, setBrandedPageName] = useState('');
   const [brandedPageId, setBrandedPageId] = useState('');
   const [brandedInstagram, setBrandedInstagram] = useState('');
-  const [businessManagerId, setBusinessManagerId] = useState('2297424280829555');
+  const [businessManagerId, setBusinessManagerId] = useState('');
   const [copiedId, setCopiedId] = useState(false);
 
   // Save states
@@ -425,10 +425,11 @@ export default function SettingsView({ customer, onCustomerUpdated }) {
 
               <div className="flex items-center gap-2">
                 <div className="font-mono text-sm font-bold bg-slate-100 border border-slate-200 px-3 py-2 rounded-xl text-slate-900 select-all">
-                  {businessManagerId}
+                  {businessManagerId || 'Not available yet'}
                 </div>
                 <button
                   type="button"
+                  disabled={!businessManagerId}
                   onClick={copyBusinessId}
                   className="inline-flex items-center gap-1.5 text-xs font-bold px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white shadow-xs transition-colors cursor-pointer"
                 >
